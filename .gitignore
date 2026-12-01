@@ -1,0 +1,9 @@
+.tokenwatch/
+*.exe
+dist/
+*.log
+*.test
+/tw
+
+.idea/
+.vscode/
