@@ -653,6 +653,8 @@ DeepSeek 官方同时公布 CNY 与 USD 两套牌价，所以：
 
 未知输入 = 普通对话；`/` 开头未匹配 = 报错并提示相近命令。
 
+> **S6 落地范围**：上表里 `/add /drop /ls /tokens /price /cost /unlock /model /clear /exit` 已实现；`/map /diff /undo /run /auto /architect` 依赖 S7/S8 的能力，`/lock on|off` 与 `/lock password` 需要写回 `config.toml`（要保留注释，单独做），一并排到 S6b。裸 `tw` 在交互终端进 REPL、非 TTY 打帮助——脚本里误起一个交互循环比看不到帮助糟糕得多。
+
 ---
 
 ## 10. Golden fixture 清单

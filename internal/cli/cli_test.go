@@ -1,0 +1,300 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luckyme258/tokenwatch/internal/budget"
+	"github.com/luckyme258/tokenwatch/internal/config"
+	"github.com/luckyme258/tokenwatch/internal/ledger"
+	"github.com/luckyme258/tokenwatch/internal/llm"
+	"github.com/luckyme258/tokenwatch/internal/pricing"
+	"github.com/luckyme258/tokenwatch/internal/tokens"
+)
+
+// fakeProvider 记账"发了几次请求"，这是控费验收的关键（被锁或被拒时必须 0 次）。
+type fakeProvider struct {
+	calls int
+	reqs  []llm.Request
+}
+
+func (f *fakeProvider) Name() string { return "fake" }
+
+func (f *fakeProvider) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	f.calls++
+	f.reqs = append(f.reqs, req)
+	return f.resp(req), nil
+}
+
+func (f *fakeProvider) Stream(_ context.Context, req llm.Request, onDelta func(llm.Delta)) (llm.Response, error) {
+	f.calls++
+	f.reqs = append(f.reqs, req)
+	if onDelta != nil {
+		onDelta(llm.Delta{Content: "好的"})
+	}
+	return f.resp(req), nil
+}
+
+func (f *fakeProvider) resp(req llm.Request) llm.Response {
+	return llm.Response{
+		Content: "好的",
+		Usage: llm.Usage{
+			Prompt:     1200,
+			CacheHit:   1000,
+			CacheMiss:  200,
+			Completion: 12,
+			Reported:   true,
+		},
+		UsageSource: llm.UsageReported,
+		RawModel:    req.Model,
+	}
+}
+
+type harness struct {
+	sess *Session
+	led  *ledger.Ledger
+	out  *bytes.Buffer
+	errw *bytes.Buffer
+	fp   *fakeProvider
+	cfg  config.Config
+}
+
+func pt(t *testing.T, s string) time.Time {
+	t.Helper()
+	v, err := time.ParseInLocation("2006-01-02 15:04", s, pricing.Beijing)
+	if err != nil {
+		t.Fatalf("解析时间 %q: %v", s, err)
+	}
+	return v
+}
+
+func newHarness(t *testing.T, at string, tty bool, mod func(*config.Config)) *harness {
+	t.Helper()
+	cfg := config.Default()
+	if mod != nil {
+		mod(&cfg)
+	}
+	enc, err := tokens.Default()
+	if err != nil {
+		t.Fatalf("加载词表: %v", err)
+	}
+	clock := pt(t, at)
+	led := ledger.Open(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	guard := budget.New(budget.Options{Config: cfg, Ledger: led, Now: func() time.Time { return clock }, TTY: tty})
+	fp := &fakeProvider{}
+	out, errw := &bytes.Buffer{}, &bytes.Buffer{}
+	sess, err := New(Options{
+		Config:  cfg,
+		Guard:   guard,
+		Client:  fp,
+		Encoder: enc,
+		Out:     out,
+		Err:     errw,
+		TTY:     tty,
+		Now:     func() time.Time { return clock },
+		Session: "test",
+		Version: "test",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return &harness{sess: sess, led: led, out: out, errw: errw, fp: fp, cfg: cfg}
+}
+
+func TestSubmitHappyPath(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil) // 空闲
+	h.sess.Submit(context.Background(), "帮我看看 main.go")
+
+	if h.fp.calls != 1 {
+		t.Fatalf("应发 1 次请求，实际 %d", h.fp.calls)
+	}
+	req := h.fp.reqs[0]
+	if !req.Stream {
+		t.Fatal("REPL 应当走流式")
+	}
+	if req.Thinking != llm.ThinkingDisabled {
+		t.Fatalf("thinking 必须显式 disabled（DeepSeek 默认 enabled），实际 %q", req.Thinking)
+	}
+
+	agg, err := h.led.Sum(time.Time{}, "CNY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agg.Turns != 1 {
+		t.Fatalf("应记 1 条账，实际 %d", agg.Turns)
+	}
+	// 1200 输入（1000 命中）+ 12 输出，flash 空闲价：1000*0.02/M + 200*1/M + 12*4/M
+	want := 1000*0.02/1e6 + 200*1/1e6 + 12*4/1e6
+	if agg.Cost < want-1e-9 || agg.Cost > want+1e-9 {
+		t.Fatalf("Cost = %v, 期望 %v", agg.Cost, want)
+	}
+	if len(h.sess.history) != 2 {
+		t.Fatalf("历史应有 user+assistant 两条，实际 %d", len(h.sess.history))
+	}
+	if !strings.Contains(h.out.String(), "本轮") || !strings.Contains(h.out.String(), "今日") {
+		t.Fatalf("应打印本轮与今日，实际:\n%s", h.out.String())
+	}
+}
+
+func TestLockedMakesZeroRequests(t *testing.T) {
+	h := newHarness(t, "2026-12-02 10:00", true, nil) // 高峰 + 默认 peak_lock
+	h.sess.Submit(context.Background(), "改一下这行")
+	if h.fp.calls != 0 {
+		t.Fatalf("锁定时必须零请求，实际 %d 次", h.fp.calls)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "⏸") || !strings.Contains(out, "/unlock") {
+		t.Fatalf("应打印锁与出路，实际:\n%s", out)
+	}
+	if agg, _ := h.led.Sum(time.Time{}, "CNY"); agg.Turns != 0 {
+		t.Fatalf("没发请求就不该有账，实际 %d 条", agg.Turns)
+	}
+}
+
+func TestUnlockThenSubmitMarksOverride(t *testing.T) {
+	h := newHarness(t, "2026-12-02 10:00", true, nil)
+	if res, _ := h.sess.guard.Unlock("1111"); res != budget.UnlockOK {
+		t.Fatalf("解锁失败: %v", res)
+	}
+	h.sess.Submit(context.Background(), "高峰也发")
+	if h.fp.calls != 1 {
+		t.Fatalf("解锁后应发 1 次，实际 %d", h.fp.calls)
+	}
+	agg, _ := h.led.Sum(time.Time{}, "CNY")
+	if agg.OverrideCost == 0 {
+		t.Fatal("解锁后的请求必须记 Override=true，否则 /cost 里看不到手滑成本")
+	}
+	if agg.PeakCost == 0 {
+		t.Fatal("高峰时段应记 Peak=true")
+	}
+}
+
+func TestRejectedMakesZeroRequests(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	if err := h.led.Append(ledger.Record{TS: pt(t, "2026-12-02 19:00"), Currency: "CNY", Cost: 1.0, Model: "deepseek-flash", Source: "reported"}); err != nil {
+		t.Fatal(err)
+	}
+	h.sess.Submit(context.Background(), "再来一轮")
+	if h.fp.calls != 0 {
+		t.Fatalf("额度已满必须零请求，实际 %d", h.fp.calls)
+	}
+	if !strings.Contains(h.out.String(), "⛔") {
+		t.Fatalf("应给出拒发原因，实际:\n%s", h.out.String())
+	}
+}
+
+// TestShrinkHistoryActuallyTrimsPayload 验证"降级真的落到了 payload 上"，
+// 而不只是把预估数字调小——说压了历史，就必须真的少发几条。
+func TestShrinkHistoryActuallyTrimsPayload(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, func(c *config.Config) { c.MaxOutTokens = 2000 })
+	if err := h.sess.SetModel("pro"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 10 条历史消息（5 轮），每条约 1000 token。
+	filler := func(i int) string {
+		var b strings.Builder
+		for j := 0; j < 30; j++ {
+			fmt.Fprintf(&b, "第 %d 轮第 %d 行：把上下文撑大，用来验证压历史是否落到了 payload 上。\n", i, j)
+		}
+		return b.String()
+	}
+	for i := 0; i < 5; i++ {
+		h.sess.history = append(h.sess.history,
+			llm.Message{Role: llm.RoleUser, Content: filler(i)},
+			llm.Message{Role: llm.RoleAssistant, Content: filler(i)})
+	}
+
+	stats := h.sess.count("这一轮的问题")
+	kept := h.sess.enc.CountMessages(h.sess.history[len(h.sess.history)-6:])
+	shrunkPrompt := stats.System + stats.Files + kept + stats.Question
+
+	tbl, hol := pricing.Default(), pricing.HolidaysDefault()
+	now := pt(t, "2026-12-02 20:00")
+	fullCost, err := pricing.Cost(tbl, hol, "deepseek-v4-pro", "CNY",
+		pricing.Tokens{Miss: stats.Total(), Out: h.cfg.MaxOutTokens}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shrinkCost, err := pricing.Cost(tbl, hol, "deepseek-v4-pro", "CNY",
+		pricing.Tokens{Miss: shrunkPrompt, Out: h.cfg.MaxOutTokens}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shrinkCost.Cost >= fullCost.Cost {
+		t.Fatalf("用例前提不成立：压历史后反而更贵（%.4f vs %.4f）", shrinkCost.Cost, fullCost.Cost)
+	}
+
+	// 把日上限设在全量档"放不下"、压历史档"放得下"的中间。
+	h.sess.cfg.MaxCostPerDay = (fullCost.Cost + shrinkCost.Cost) / 2
+	h.sess.guard = budget.New(budget.Options{
+		Config: h.sess.cfg, Ledger: h.led, Now: h.sess.now, TTY: false,
+	})
+
+	h.sess.Submit(context.Background(), "这一轮的问题")
+	if h.fp.calls != 1 {
+		t.Fatalf("应发 1 次，实际 %d", h.fp.calls)
+	}
+	req := h.fp.reqs[0]
+	if got := len(req.Messages); got != 1+6+1 {
+		t.Fatalf("payload 有 %d 条消息，期望 system + 最近 3 轮(6 条) + 本次问题 = 8", got)
+	}
+	if req.Model != h.cfg.Model.Plan {
+		t.Fatalf("压历史档不该换模型，实际 %s", req.Model)
+	}
+	if !strings.Contains(h.out.String(), "降级") {
+		t.Fatalf("降级必须显式告知用户，实际:\n%s", h.out.String())
+	}
+}
+
+func writeFile(path, content string) error {
+	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+func TestUnknownCommandSuggests(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	h.sess.command(context.Background(), "/lsit")
+	if !strings.Contains(h.errw.String(), "/ls") {
+		t.Fatalf("应提示相近命令，实际: %s", h.errw.String())
+	}
+}
+
+func TestAddAndLS(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.go")
+	if err := writeFile(path, "package demo\n\nfunc Add(a, b int) int { return a + b }\n"); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	h.sess.command(context.Background(), "/add "+path)
+	if _, ok := h.sess.files[path]; !ok {
+		t.Fatalf("/add 未生效: %v", h.sess.files)
+	}
+	h.out.Reset()
+	h.sess.command(context.Background(), "/ls")
+	if !strings.Contains(h.out.String(), path) || !strings.Contains(h.out.String(), "token") {
+		t.Fatalf("/ls 输出不对:\n%s", h.out.String())
+	}
+	h.sess.command(context.Background(), "/drop "+path)
+	if _, ok := h.sess.files[path]; ok {
+		t.Fatal("/drop 未生效")
+	}
+}
+
+func TestReduceWriterBlocksRejecting(t *testing.T) {
+	// 非 TTY 且未启用 peak_lock=false：锁仍然生效，验证"非交互一律锁定"没有后门。
+	h := newHarness(t, "2026-12-02 10:00", false, nil)
+	h.sess.Submit(context.Background(), "发一下试试")
+	if h.fp.calls != 0 {
+		t.Fatalf("非 TTY 高峰必须零请求，实际 %d", h.fp.calls)
+	}
+	if !strings.Contains(h.out.String(), "非交互") && !strings.Contains(h.out.String(), "⏸") {
+		t.Fatalf("应说明被锁，实际:\n%s", h.out.String())
+	}
+}

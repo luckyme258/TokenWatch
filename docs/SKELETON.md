@@ -195,7 +195,7 @@ API Key 只从环境变量读，**不写进 config**（config 会被提交或同
 | S3 | `provider/openai/{client,sse,usage}.go` | `go test ./internal/provider/openai`（httptest） | 假服务端下解析正确 |
 | S4 | 真连 DeepSeek 冒烟 | `tw.exe price` + 手工一轮问答 | 见 `DEEPSEEK.md §9` 五条 |
 | S5 | `ledger` + `budget/{guard,lock}.go` + `tw cost` | `go test ./internal/budget ./internal/ledger` | 全绿；**1 元/天撞上限时按 `DropMap → ShrinkHistory → SingleModel → Reject` 逐级降级，Reject 是最后一档而非默认响应**；`tw cost` 能打印当日账单 |
-| S6 | `cli` REPL（`/add /ls /price /cost /model /unlock`） | 手工：高峰时段启动 | 被锁、输 `1111` 放行、账本记 `Override` |
+| S6 | `cli` REPL + `tw chat` + dry-run 假 provider | `go test ./internal/cli` + `tw chat --dry-run` | 锁/拒发时**零请求**（测试断言 provider 调用数）；解锁后账本 `Override=true`；dry-run 全链跑通且账本写 `*.dryrun.jsonl` |
 | S7 | `treesitter` + `repomap` | `go test ./internal/repomap` | `repo_small` golden 通过 |
 | S8 | `edit` | `go test ./internal/edit` | `testdata/edit/*` 全绿 |
 
@@ -362,4 +362,40 @@ tw cost --all  # 全部历史
 ### 13.4 测试形态
 
 `budget` / `ledger` 用**表驱动 Go 测试**，没有 JSON fixture。断言的是一串行为（档位、prompt 减到多少、账本有没有被写、跨 12:00 与 14:00 分别什么状态），用 Go 写比 JSON 少一层翻译，也更难"改 fixture 让它变绿"。覆盖：五级阶梯各一例（含"额度充足"的对照例）、峰谷精确 2 倍、拒发不动账本、单轮上限不可降级、输出按上限截断、锁的六种行为、账本跨日/跨币种/坏行。
+
+---
+
+## 14. REPL 与 dry-run（S6）
+
+```powershell
+tw                     # TTY 进 REPL；非 TTY（管道/CI）打印帮助
+tw chat                # 同上，可带参数
+tw chat --dry-run      # 假 provider：不发网络、不产生费用
+tw chat --model pro    # 起始模型（不改 config）
+tw chat --peak-override=<密码>
+```
+
+已实现命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/clear` `/help` `/exit`。
+
+### 14.1 流程只有一条
+
+`Session.Submit` 是唯一发请求的出口：**锁 → 预检 → 按档位重建 payload → provider.Stream → Commit**。命令只改状态（加文件、切模型、解锁），不改流程——否则就是"卖点被自己绕过"（§7.3）。
+
+四条实现口径：
+
+1. **降级要落到 payload 上**：说压历史就必须真的只带最近 3 轮（测试断言消息条数 = system + 6 + 问题），只调小估算数字等于骗自己。
+2. **失败不记账**：请求报错、计价报错都不写账本。没有 usage 就没有金额，编一个金额进账本会让后面所有统计失真。
+3. **usage 缺失时兜底**：`prompt` 为 0 时用本地 BPE 计数、按全未命中计价，`Source=estimated`，`Note` 里写明。
+4. **system 是稳定前缀**：chat files 按路径排序后拼进 system，保证前缀逐字节稳定（缓存命中率靠它，§5.1）。
+
+### 14.2 dry-run
+
+`internal/provider/dryrun` 实现 `provider.Provider`：应答第一行就写明"这是假应答"，usage 由本地 o200k 计数估算且 `Reported=false`。它让"锁 → 预检 → 请求 → 记账 → `/cost`"整条链在无 Key、无网络、零花费的条件下跑通。
+
+账本写到 `<ledger>.dryrun.jsonl`：假账与真账必须分开，混在一起日额度统计立刻失真；每条 `Note` 记"dry-run 假请求，未连网络"。
+
+### 14.3 尚未实现（S6b）
+
+`/map`（等 S7 的 repo map）、`/diff` `/undo` `/run` `/auto` `/architect`（等 S8 的编辑与执行）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
+
 

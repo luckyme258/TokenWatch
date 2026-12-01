@@ -25,6 +25,9 @@ var version = "dev"
 const helpText = `tw - 以 API 账单控制为核心的 AI 编码助手
 
 用法:
+  tw                     交互会话（REPL）；非终端下打印本帮助
+  tw chat                同上，可带参数
+  tw chat --dry-run      假 provider：不发网络、不产生费用，账本写 *.dryrun.jsonl
   tw --version           打印版本
   tw --help              打印本帮助
   tw price               打印当前计费时段、锁定状态与牌价
@@ -46,6 +49,15 @@ REPL（/add /map /unlock 等）后续接入。
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
+		// 裸 tw：交互终端进 REPL，管道/CI 打帮助。
+		// 脚本里误起一个交互循环比看不到帮助糟糕得多。
+		if isTTY() {
+			if err := cmdChat(nil); err != nil {
+				fmt.Fprintf(os.Stderr, "tw: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
 		fmt.Print(helpText)
 		return
 	}
@@ -56,6 +68,8 @@ func main() {
 		fmt.Printf("tw %s\n", version)
 	case "--help", "-h", "help":
 		fmt.Print(helpText)
+	case "chat":
+		err = cmdChat(args[1:])
 	case "price":
 		err = cmdPrice()
 	case "cost":

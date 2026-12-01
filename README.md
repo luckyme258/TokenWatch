@@ -2,7 +2,7 @@
 
 以 **API 账单控制** 为核心的 AI 编码助手，纯 Go 实现、无 CGo。
 
-当前状态：**S5 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw --version` / `tw price` / `tw cost`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）已落地并有测试；REPL、仓库地图、SEARCH/REPLACE 编辑在后续里程碑接入。
+当前状态：**S6 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）已落地并有测试；仓库地图、SEARCH/REPLACE 编辑在后续里程碑接入。
 
 ## 三条设计主线
 
@@ -25,7 +25,15 @@
 # 查看版本与当前计费时段
 .\tw.exe --version
 .\tw.exe price
+
+# 先不花钱看一眼整条流程：假 provider，不发网络、不产生费用
+.\tw.exe chat --dry-run
+
+# 配好 Key 之后，直接进 REPL（交互终端里裸 tw 也是进 REPL）
+.\tw.exe
 ```
+
+REPL 里的命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/clear` `/exit`，`/help` 看全部。
 
 API Key 有两种放法，**都不要**写进 `config.toml`（config 会被提交和同步）：
 
