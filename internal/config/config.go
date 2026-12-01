@@ -34,15 +34,15 @@ type Provider struct {
 
 // Config 是全部运行时配置。
 type Config struct {
-	Currency         string  `toml:"currency"`
-	MaxCostPerDay    float64 `toml:"max_cost_per_day"`
-	MaxTokensPerTurn int     `toml:"max_tokens_per_turn"`
-	MaxTokensPerDay  int     `toml:"max_tokens_per_day"`
-	MaxOutTokens     int     `toml:"max_out_tokens"`
-	MapTokens        int     `toml:"map_tokens"`
-	PeakLock         bool    `toml:"peak_lock"`
-	OverridePassword string  `toml:"override_password"`
-	Model            Model   `toml:"model"`
+	Currency         string              `toml:"currency"`
+	MaxCostPerDay    float64             `toml:"max_cost_per_day"`
+	MaxTokensPerTurn int                 `toml:"max_tokens_per_turn"`
+	MaxTokensPerDay  int                 `toml:"max_tokens_per_day"`
+	MaxOutTokens     int                 `toml:"max_out_tokens"`
+	MapTokens        int                 `toml:"map_tokens"`
+	PeakLock         bool                `toml:"peak_lock"`
+	OverridePassword string              `toml:"override_password"`
+	Model            Model               `toml:"model"`
 	Provider         map[string]Provider `toml:"provider"`
 
 	// Path 是本次实际加载的配置文件路径；全部走默认值时为保留字段，不回填。

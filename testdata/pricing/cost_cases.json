@@ -1,0 +1,102 @@
+{
+  "note": "每百万 token 计价。off 恒为 peak 的一半；want 为按牌价算出的期望金额。",
+  "cases": [
+    {
+      "name": "flash/CNY 空闲 1M 未命中 = 1 元",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 1000000, "out": 0 },
+      "want": 1.0
+    },
+    {
+      "name": "flash/CNY 高峰 1M 未命中 = 2 元",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-01T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 1000000, "out": 0 },
+      "want": 2.0
+    },
+    {
+      "name": "flash/CNY 空闲 1M 全命中 = 0.02 元（与未命中差 50 倍）",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 1000000, "miss": 0, "out": 0 },
+      "want": 0.02
+    },
+    {
+      "name": "一轮典型（12k 命中 + 2.8k 未命中 + 600 输出，空闲）",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 12000, "miss": 2800, "out": 600 },
+      "want": 0.00544
+    },
+    {
+      "name": "同一轮全未命中（14.8k 输入 + 600 输出，空闲）",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 14800, "out": 600 },
+      "want": 0.0172
+    },
+    {
+      "name": "同一轮全未命中但落在高峰 → 恰好翻倍",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-01T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 14800, "out": 600 },
+      "want": 0.0344
+    },
+    {
+      "name": "pro/CNY 高峰 1M 未命中 = 9 元",
+      "model": "deepseek-v4-pro",
+      "currency": "CNY",
+      "at": "2026-12-01T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 1000000, "out": 0 },
+      "want": 9.0
+    },
+    {
+      "name": "pro/USD 空闲 1M 输出 = 1.98 美元",
+      "model": "deepseek-v4-pro",
+      "currency": "USD",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 0, "out": 1000000 },
+      "want": 1.98
+    },
+    {
+      "name": "flash/USD 空闲 1M 未命中 = 0.15 美元（不走汇率）",
+      "model": "deepseek-flash",
+      "currency": "USD",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 1000000, "out": 0 },
+      "want": 0.15
+    },
+    {
+      "name": "别名 deepseek-v4-flash 等价于 deepseek-flash",
+      "model": "deepseek-v4-flash",
+      "currency": "CNY",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 1000000, "out": 0 },
+      "want": 1.0
+    },
+    {
+      "name": "缺缓存字段：整段按未命中价，且标 assumed",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2026-12-05T10:00:00+08:00",
+      "tokens": { "hit": 1000, "miss": 0, "out": 0, "nocache": true },
+      "want": 0.001,
+      "assumed": true
+    },
+    {
+      "name": "节假日按空闲价（2027 春节）",
+      "model": "deepseek-flash",
+      "currency": "CNY",
+      "at": "2027-02-09T10:00:00+08:00",
+      "tokens": { "hit": 0, "miss": 1000000, "out": 0 },
+      "want": 1.0
+    }
+  ]
+}

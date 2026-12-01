@@ -1,0 +1,38 @@
+{
+  "source": "https://api-docs.deepseek.com/quick_start/pricing",
+  "verified_at": "2026-12-01",
+  "unit": "per_million_tokens",
+  "note": "官方同时公布 CNY 与 USD 两套牌价，切换币种不引入汇率。off 恒为 peak 的一半。",
+  "models": {
+    "deepseek-flash": {
+      "aliases": ["deepseek-v4-flash", "deepseek-v4-flash-vision-exp"],
+      "context": 1000000,
+      "max_output": 384000,
+      "price": {
+        "CNY": {
+          "peak": { "hit": 0.04, "miss": 2, "out": 8 },
+          "off": { "hit": 0.02, "miss": 1, "out": 4 }
+        },
+        "USD": {
+          "peak": { "hit": 0.006, "miss": 0.3, "out": 1.2 },
+          "off": { "hit": 0.003, "miss": 0.15, "out": 0.6 }
+        }
+      }
+    },
+    "deepseek-v4-pro": {
+      "aliases": ["deepseek-v4-pro-0813"],
+      "context": 1000000,
+      "max_output": 384000,
+      "price": {
+        "CNY": {
+          "peak": { "hit": 0.30, "miss": 9, "out": 27 },
+          "off": { "hit": 0.15, "miss": 4.5, "out": 13.5 }
+        },
+        "USD": {
+          "peak": { "hit": 0.044, "miss": 1.32, "out": 3.96 },
+          "off": { "hit": 0.022, "miss": 0.66, "out": 1.98 }
+        }
+      }
+    }
+  }
+}
