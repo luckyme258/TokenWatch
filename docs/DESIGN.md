@@ -444,6 +444,10 @@ OpenCode 的子 Agent 并行、自动任务拆解（Planner / Investigator / Wor
 - `--auto` / `/auto on` 跳过
 - 每轮存"应用前快照"，支持 `/undo`
 
+> **S8 落地时的差异（2026-12）**：确认提示做成 `y/N` 二选一，`e`（打开编辑器）没做——本项目的定位是"控制账单的终端"，把编辑体验交给外部编辑器不属于首版。
+> 口径补充两条：① 非 TTY 且没开 `--auto` 时**只打印 diff、不落盘**（没人能按 y）；② dry-run 下永远只预览、一个字节都不写，哪怕开了 auto。
+> `/undo` 只保留一层快照，"多级撤销"留给版本控制。匹配阶梯的第 3 级落实为"忽略行首缩进 + 按行映射重建缩进"，内容仍要求逐字相同，不引入相似度匹配。
+
 ---
 
 ## 8. 账本与预算护栏
@@ -658,6 +662,8 @@ DeepSeek 官方同时公布 CNY 与 USD 两套牌价，所以：
 未知输入 = 普通对话；`/` 开头未匹配 = 报错并提示相近命令。
 
 > **S6 落地范围**：上表里 `/add /drop /ls /tokens /price /cost /unlock /model /clear /exit` 已实现；`/map /diff /undo /run /auto /architect` 依赖 S7/S8 的能力，`/lock on|off` 与 `/lock password` 需要写回 `config.toml`（要保留注释，单独做），一并排到 S6b。裸 `tw` 在交互终端进 REPL、非 TTY 打帮助——脚本里误起一个交互循环比看不到帮助糟糕得多。
+>
+> **S7/S8 之后（2026-12）**：`/map`（S7）、`/diff` `/undo` `/auto`（S8）已实现；仍欠 `/run` `/architect` 与 `/lock on|off` `/lock password`。`/diff` 只看"最近一次"，`/undo` 只回退"最近一次应用"（一层快照）。
 
 ---
 

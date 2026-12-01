@@ -7,6 +7,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ type Options struct {
 	Err     io.Writer
 	TTY     bool
 	DryRun  bool
+	Auto    bool
 	Now     func() time.Time
 	Session string // 会话标识（写账本用）
 	Version string
@@ -78,6 +80,17 @@ type Session struct {
 	mapNote   string // 索引失败/为空时给用户的一句话原因
 
 	last lastTurn
+
+	auto     bool           // --auto / /auto on：编辑直接落盘，不再问
+	rd       *bufio.Reader  // REPL 与确认提示共用的读端（Scanner 会预读，不能各读各的）
+	lastDiff string         // 上一轮待应用/已应用的 diff，给 /diff 看
+	undo     []editSnapshot // 上一轮应用前的快照，给 /undo 用
+}
+
+type editSnapshot struct {
+	Path    string
+	Data    []byte
+	Existed bool
 }
 
 type lastTurn struct {
@@ -119,6 +132,7 @@ func New(o Options) (*Session, error) {
 		errw:    o.Err,
 		tty:     o.TTY,
 		dryRun:  o.DryRun,
+		auto:    o.Auto,
 		now:     o.Now,
 		version: o.Version,
 		session: o.Session,
@@ -145,7 +159,16 @@ const systemPrompt = `你是 tokenwatch 的编码助手。回答用中文，直�
 用户在一个自带账单的终端里工作：每轮请求都会计价、记账，高峰期会被拦住。所以：
 - 不要为了“更稳妥”而建议把一件事拆成多轮请求，那要多付几遍固定成本。
 - 不确定就说不确定，并指出需要看哪个文件/命令，而不是猜。
-- 代码改动给最小可行的片段，不要重贴整文件。`
+- 代码改动给最小可行的片段，不要重贴整文件。
+
+要改文件时，用 SEARCH/REPLACE 块，每块前单独一行写相对路径，格式严格如下（SEARCH 里的旧代码要逐字复制、含缩进）：
+路径/文件名.go
+<<<<<<< SEARCH
+旧代码
+=======
+新代码
+>>>>>>> REPLACE
+一个文件多处改动就写多个块；块会被逐块应用、先看 diff 再落盘。`
 
 // systemMessage 组装 system 段：固定提示 + chat files + 仓库地图。
 //
@@ -349,6 +372,10 @@ func (s *Session) Submit(ctx context.Context, question string) {
 
 	fmt.Fprintf(s.out, "  %s · 今日 %s\n\n",
 		s.summaryLine(rec, usage, cost), s.todayLine())
+
+	// 应答里带块就进入编辑流程：解析 → 预览 diff → 确认 → 原子写 → 存快照。
+	// 这一步不花钱也不发请求，所以可以放在记账之后，账先记清楚再说改动。
+	s.offerEdits(resp.Content)
 }
 
 // buildMap 惰性扫描仓库并渲染地图。

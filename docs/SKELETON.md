@@ -197,7 +197,7 @@ API Key 只从环境变量读，**不写进 config**（config 会被提交或同
 | S5 | `ledger` + `budget/{guard,lock}.go` + `tw cost` | `go test ./internal/budget ./internal/ledger` | 全绿；**1 元/天撞上限时按 `DropMap → ShrinkHistory → SingleModel → Reject` 逐级降级，Reject 是最后一档而非默认响应**；`tw cost` 能打印当日账单 |
 | S6 | `cli` REPL + `tw chat` + dry-run 假 provider | `go test ./internal/cli` + `tw chat --dry-run` | 锁/拒发时**零请求**（测试断言 provider 调用数）；解锁后账本 `Override=true`；dry-run 全链跑通且账本写 `*.dryrun.jsonl` |
 | S7 | `treesitter` + `repomap` + `/map` | `go test ./internal/repomap ./internal/treesitter ./internal/cli` | `repo_small` golden 逐字通过；地图进 system 尾部；`DropMap` 档 payload 里真的没有地图 |
-| S8 | `edit` | `go test ./internal/edit` | `testdata/edit/*` 全绿 |
+| S8 | `edit` + `/diff` `/undo` `/auto` | `go test ./internal/edit ./internal/cli` | `testdata/edit/*` 全绿；歧义/未命中一个字节都不写；CRLF/BOM 原样保住；`--auto` 落盘后 `/undo` 能恢复 |
 
 **S1 提前**：`pricing` 全是纯函数，不依赖网络，能最早拿到确定性反馈；也避免"先连真 API 再回头补计价"的返工。
 
@@ -375,7 +375,7 @@ tw chat --model pro    # 起始模型（不改 config）
 tw chat --peak-override=<密码>
 ```
 
-已实现命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/map` `/clear` `/help` `/exit`。
+已实现命令：`/add` `/drop` `/ls` `/tokens` `/map` `/price` `/cost` `/diff` `/undo` `/auto` `/unlock` `/model` `/clear` `/help` `/exit`。
 
 ### 14.1 流程只有一条
 
@@ -396,7 +396,7 @@ tw chat --peak-override=<密码>
 
 ### 14.3 尚未实现（S6b）
 
-`/diff` `/undo` `/run` `/auto` `/architect`（等 S8 的编辑与执行）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
+`/run` `/architect`（要执行命令与双模型编排）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
 
 ---
 
@@ -432,3 +432,43 @@ personalization：chat 文件与问题里点到的文件共占 0.9，其余文�
 实际效果（本仓库自测）：23 个源码文件、预算 2000，地图 1886 token，`/tokens` 会单列一行"仓库地图 ≈1886（23 个文件，预算 2000）"。
 
 
+
+---
+
+## 16. SEARCH/REPLACE 编辑（S8）
+
+```powershell
+tw chat --auto        # 模型给出块就直接落盘，不问 y/N
+```
+
+会话内：`/auto on|off` 开关、`/diff` 看最近一次 diff、`/undo` 回退最近一次应用（只留一层快照）。
+
+### 16.1 解析：路径判不出来就整批拒绝
+
+块标记 `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE`，块前最近一行"像路径"的文字作为归属。路径判定刻意保守：不含空白、含已知扩展名、不是 URL、不是绝对路径、不能 `..`；模型把块包在 ``` 围栏里也照样收。
+
+判不出路径、缺分隔行、缺结束行、路径跳出仓库——一律 `ParseError`，**一块都不应用**。模型写错归属的代价是"重发一次"，写错文件的代价是不可逆的，这两者不该等价。
+
+### 16.2 匹配阶梯：只放宽空白，不放宽内容
+
+1. 精确（含行尾空白）
+2. 忽略行尾空白
+3. 忽略行首缩进（内容仍逐字相同），命中后按"搜索缩进 → 文件缩进"的逐行映射重建替换文本
+
+一块命中 ≥2 处直接 `AmbiguousError`，不猜"大概是第一处"。全部失败则该块 `Skipped`；只要有一个 `Skipped`，**整批不落盘**（`--partial` 才写命中的部分）。
+
+### 16.3 落盘：两阶段 + 原子替换
+
+先把所有文件算完，再统一写。每个文件：同目录临时文件 + `os.Rename`，权限沿用原文件；读入时探测 CRLF/LF 与 BOM、以及"末尾有没有换行"，写回按原风格恢复——编辑一个文件顺手把整个仓库的行尾翻新，是最容易被骂的那种"顺手"。
+
+### 16.4 确认与回退
+
+默认先打 diff + 逐文件统计，再问 `y/N`；`--auto` / `/auto on` 跳过。非 TTY 且没开 auto 时**只留 diff 不写盘**——管道里没人能按 y，替他点头不叫自动化。
+
+应用前把原文按文件拍快照，`/undo` 直接写回（新建的文件则删掉）。只留一层：多级撤销是版本控制的事，不是 REPL 的事。
+
+dry-run 下永远只预览：假 provider 的应答可以带块、diff 照常打印，但一个字节都不写。
+
+### 16.5 diff
+
+自写 unified diff（LCS，3 行上下文）。改动周边掐掉公共前后缀再算 LCS，表超过 4M 格就退化成"整段删 + 整段加"，输出仍是合法 unified diff，只是粒度粗——比为了细节把内存吃光强。

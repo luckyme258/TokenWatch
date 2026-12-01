@@ -2,7 +2,7 @@
 
 以 **API 账单控制** 为核心的 AI 编码助手，纯 Go 实现、无 CGo。
 
-当前状态：**S7 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost` / `tw key`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）、`treesitter` + `repomap`（仓库地图，`/map` 预览）已落地并有测试；SEARCH/REPLACE 编辑在 S8 接入。
+当前状态：**S8 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost` / `tw key`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）、`treesitter` + `repomap`（仓库地图，`/map` 预览）、`edit`（SEARCH/REPLACE 落盘 + `/diff` `/undo` `/auto`）已落地并有测试。
 
 ## 三条设计主线
 
@@ -33,7 +33,7 @@
 .\tw.exe
 ```
 
-REPL 里的命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/map` `/clear` `/exit`，`/help` 看全部。
+REPL 里的命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/map` `/diff` `/undo` `/auto` `/clear` `/exit`，`/help` 看全部。
 
 API Key 有两种放法，**都不要**写进 `config.toml`（config 会被提交和同步）：
 

@@ -22,6 +22,7 @@ import (
 type fakeProvider struct {
 	calls int
 	reqs  []llm.Request
+	text  string // 非空则用它做应答正文（模拟带 SEARCH/REPLACE 块的回答）
 }
 
 func (f *fakeProvider) Name() string { return "fake" }
@@ -36,14 +37,21 @@ func (f *fakeProvider) Stream(_ context.Context, req llm.Request, onDelta func(l
 	f.calls++
 	f.reqs = append(f.reqs, req)
 	if onDelta != nil {
-		onDelta(llm.Delta{Content: "好的"})
+		onDelta(llm.Delta{Content: f.content()})
 	}
 	return f.resp(req), nil
 }
 
+func (f *fakeProvider) content() string {
+	if f.text != "" {
+		return f.text
+	}
+	return "好的"
+}
+
 func (f *fakeProvider) resp(req llm.Request) llm.Response {
 	return llm.Response{
-		Content: "好的",
+		Content: f.content(),
 		Usage: llm.Usage{
 			Prompt:     1200,
 			CacheHit:   1000,
@@ -393,5 +401,115 @@ func TestReduceWriterBlocksRejecting(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "非交互") && !strings.Contains(h.out.String(), "⏸") {
 		t.Fatalf("应说明被锁，实际:\n%s", h.out.String())
+	}
+}
+func editRepo(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pkg", "a.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestApplyEditsAndUndo(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	dir := editRepo(t, "package pkg\n\nvar X = 1\n")
+	h.sess.root = dir
+	h.sess.auto = true
+	h.fp.text = "pkg/a.go\n<<<<<<< SEARCH\nvar X = 1\n=======\nvar X = 2\n>>>>>>> REPLACE\n"
+
+	h.sess.Submit(context.Background(), "把 X 改成 2")
+
+	b, err := os.ReadFile(filepath.Join(dir, "pkg", "a.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "var X = 2") {
+		t.Fatalf("--auto 应已落盘：\n%s", b)
+	}
+	if !strings.Contains(h.out.String(), "✓ pkg/a.go") {
+		t.Fatalf("应打印落盘结果：\n%s", h.out.String())
+	}
+	if !strings.Contains(h.out.String(), "@@ -") {
+		t.Fatalf("应展示 diff：\n%s", h.out.String())
+	}
+
+	h.out.Reset()
+	h.sess.command(context.Background(), "/undo")
+	b, _ = os.ReadFile(filepath.Join(dir, "pkg", "a.go"))
+	if !strings.Contains(string(b), "var X = 1") {
+		t.Fatalf("/undo 应恢复原文：\n%s", b)
+	}
+}
+
+func TestAmbiguousEditNoWrite(t *testing.T) {
+	body := "package pkg\n\nfunc A() int {\n\treturn 1\n}\n\nfunc B() int {\n\treturn 1\n}\n"
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	dir := editRepo(t, body)
+	h.sess.root = dir
+	h.sess.auto = true
+	h.fp.text = "pkg/a.go\n<<<<<<< SEARCH\n\treturn 1\n=======\n\treturn 2\n>>>>>>> REPLACE\n"
+
+	h.sess.Submit(context.Background(), "改 return")
+
+	b, _ := os.ReadFile(filepath.Join(dir, "pkg", "a.go"))
+	if string(b) != body {
+		t.Fatalf("歧义时一个字节都不许改：\n%s", b)
+	}
+	if !strings.Contains(h.errw.String(), "命中 2 处") {
+		t.Fatalf("应报歧义：\n%s", h.errw.String())
+	}
+}
+
+func TestDryRunEditsPreviewOnly(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	dir := editRepo(t, "package pkg\n\nvar X = 1\n")
+	h.sess.root = dir
+	h.sess.dryRun = true
+	h.sess.auto = true
+	h.fp.text = "pkg/a.go\n<<<<<<< SEARCH\nvar X = 1\n=======\nvar X = 3\n>>>>>>> REPLACE\n"
+
+	h.sess.Submit(context.Background(), "改")
+
+	b, _ := os.ReadFile(filepath.Join(dir, "pkg", "a.go"))
+	if strings.Contains(string(b), "var X = 3") {
+		t.Fatal("dry-run 不许写盘")
+	}
+	if !strings.Contains(h.out.String(), "只预览") {
+		t.Fatalf("应说明 dry-run 只预览：\n%s", h.out.String())
+	}
+}
+
+func TestNonTTYWithoutAutoKeepsDiff(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	dir := editRepo(t, "package pkg\n\nvar X = 1\n")
+	h.sess.root = dir
+	h.fp.text = "pkg/a.go\n<<<<<<< SEARCH\nvar X = 1\n=======\nvar X = 9\n>>>>>>> REPLACE\n"
+
+	h.sess.Submit(context.Background(), "改")
+
+	b, _ := os.ReadFile(filepath.Join(dir, "pkg", "a.go"))
+	if strings.Contains(string(b), "var X = 9") {
+		t.Fatal("非 TTY 且没 --auto 时不该写稿")
+	}
+	if !strings.Contains(h.out.String(), "非交互终端") {
+		t.Fatalf("应提示如何处理：\n%s", h.out.String())
+	}
+	h.out.Reset()
+	h.sess.command(context.Background(), "/diff")
+	if !strings.Contains(h.out.String(), "+++ b/pkg/a.go") {
+		t.Fatalf("/diff 应还能看到 diff：\n%s", h.out.String())
+	}
+}
+
+func TestPlainAnswerHasNoEditOutput(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	h.sess.Submit(context.Background(), "你好")
+	if strings.Contains(h.out.String(), "✏") {
+		t.Fatal("没有块时不该出现编辑流程")
 	}
 }

@@ -24,24 +24,29 @@ const maxFileBytes = 1 << 20
 
 var commandList = []string{
 	"/add", "/drop", "/ls", "/tokens", "/map", "/price", "/cost",
-	"/unlock", "/model", "/clear", "/help", "/exit",
+	"/diff", "/undo", "/auto", "/unlock", "/model", "/clear", "/help", "/exit",
 }
 
 // Run 跑 REPL 主循环。EOF 与 /exit 都算正常退出。
 func (s *Session) Run(ctx context.Context) error {
 	s.banner()
-	sc := bufio.NewScanner(s.in)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	if s.rd == nil {
+		s.rd = bufio.NewReaderSize(s.in, 4<<20)
+	}
 	for {
 		if s.tty {
 			fmt.Fprint(s.out, "› ")
 		}
-		if !sc.Scan() {
+		raw, err := s.rd.ReadString('\n')
+		if err != nil && raw == "" {
 			fmt.Fprintln(s.out)
 			return nil
 		}
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(raw)
 		if line == "" {
+			if err != nil {
+				return nil
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "/") {
@@ -90,6 +95,12 @@ func (s *Session) command(ctx context.Context, line string) bool {
 		s.cmdTokens()
 	case "/map":
 		s.cmdMap(args)
+	case "/diff":
+		s.cmdDiff()
+	case "/undo":
+		s.cmdUndo()
+	case "/auto":
+		s.cmdAuto(args)
 	case "/price":
 		s.cmdPrice()
 	case "/cost":
@@ -116,6 +127,9 @@ func (s *Session) help() {
   /ls                 列出 chat files 与各自 token
   /tokens             本轮待发消息的 token 明细
   /map [--budget N]   当前仓库地图与它实际占的 token
+  /diff               最近一次的改动 diff（待应用或已应用）
+  /undo               回退最近一次应用的编辑（只留一层快照）
+  /auto [on|off]      编辑是否跳过 y/N 确认（默认 off）
   /price              当前时段、牌价、锁定状态
   /cost [--all]       账本汇总（今日 / 全部）
   /unlock <密码>      高峰解锁（有效到当前时段切换；输错 3 次本会话放弃）

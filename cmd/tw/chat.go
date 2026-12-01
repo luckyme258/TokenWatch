@@ -25,6 +25,7 @@ type chatFlags struct {
 	dryRun       bool
 	model        string
 	peakOverride string
+	auto         bool
 }
 
 func cmdChat(args []string) error {
@@ -33,6 +34,8 @@ func cmdChat(args []string) error {
 		switch {
 		case a == "--dry-run" || a == "-n":
 			f.dryRun = true
+		case a == "--auto":
+			f.auto = true
 		case a == "--help" || a == "-h":
 			fmt.Print(chatHelpText)
 			return nil
@@ -41,7 +44,7 @@ func cmdChat(args []string) error {
 		case strings.HasPrefix(a, "--model="):
 			f.model = strings.TrimPrefix(a, "--model=")
 		default:
-			return fmt.Errorf("未知参数 %q\n用法: tw chat [--dry-run] [--model flash|pro] [--peak-override=<密码>]", a)
+			return fmt.Errorf("未知参数 %q\n用法: tw chat [--dry-run] [--model flash|pro] [--peak-override=<密码>] [--auto]", a)
 		}
 	}
 
@@ -91,6 +94,7 @@ func cmdChat(args []string) error {
 		Err:     os.Stderr,
 		TTY:     tty,
 		DryRun:  f.dryRun,
+		Auto:    f.auto,
 		Now:     time.Now,
 		Session: shortSessionID(),
 		Version: version,
@@ -155,6 +159,7 @@ const chatHelpText = `tw chat - 交互会话（REPL）
   tw chat --dry-run                    假 provider：不发网络、不产生费用，账本写 *.dryrun.jsonl
   tw chat --model pro                  起始模型用 deepseek-v4-pro
   tw chat --peak-override=<密码>       高峰时段显式放行（密码错了直接退出）
+  tw chat --auto                       模型给出 SEARCH/REPLACE 块时直接落盘，不再问 y/N
 
 每轮请求都走「锁 → 预算预检 → 请求 → 记账」；/help 看会话内命令。
 `
