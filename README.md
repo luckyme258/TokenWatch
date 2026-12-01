@@ -2,7 +2,7 @@
 
 以 **API 账单控制** 为核心的 AI 编码助手，纯 Go 实现、无 CGo。
 
-当前状态：**S3 完成**。已能编译、跑 `tw --version` / `tw price`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）已落地并有测试；REPL、仓库地图、SEARCH/REPLACE 编辑、账本在后续里程碑接入。
+当前状态：**S5 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw --version` / `tw price` / `tw cost`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）已落地并有测试；REPL、仓库地图、SEARCH/REPLACE 编辑在后续里程碑接入。
 
 ## 三条设计主线
 
@@ -42,6 +42,13 @@ $env:DEEPSEEK_API_KEY = "sk-..."
 ```
 
 解析顺序是**环境变量优先、文件兜底**；两者都没有时不会发起任何请求，`tw price` 会提示"凭据 未配置"。
+
+账单存在 `~/.tokenwatch/ledger.jsonl`（一轮一行，只追加，不进仓库），日额度按北京时间的自然日重置：
+
+```powershell
+.\tw.exe cost        # 今日花费 / 上限 / 剩余 / 按当前价还能跑几轮
+.\tw.exe cost --all  # 全部历史
+```
 
 配置文件 `~/.tokenwatch/config.toml`（不存在时全部走默认值）：
 

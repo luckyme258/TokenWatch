@@ -194,7 +194,7 @@ API Key 只从环境变量读，**不写进 config**（config 会被提交或同
 | S2 | `tokens/encoder.go` + `o200k.go` + 词表 | `go test ./internal/tokens` | 已知字符串计数对齐 |
 | S3 | `provider/openai/{client,sse,usage}.go` | `go test ./internal/provider/openai`（httptest） | 假服务端下解析正确 |
 | S4 | 真连 DeepSeek 冒烟 | `tw.exe price` + 手工一轮问答 | 见 `DEEPSEEK.md §9` 五条 |
-| S5 | `ledger` + `budget/{guard,lock}.go` | `go test ./internal/budget ./internal/ledger` | `testdata/{budget,lock}` 全绿；**1 元/天撞上限时按 `DropMap → ShrinkHistory → SingleModel → Reject` 逐级降级，Reject 是最后一档而非默认响应** |
+| S5 | `ledger` + `budget/{guard,lock}.go` + `tw cost` | `go test ./internal/budget ./internal/ledger` | 全绿；**1 元/天撞上限时按 `DropMap → ShrinkHistory → SingleModel → Reject` 逐级降级，Reject 是最后一档而非默认响应**；`tw cost` 能打印当日账单 |
 | S6 | `cli` REPL（`/add /ls /price /cost /model /unlock`） | 手工：高峰时段启动 | 被锁、输 `1111` 放行、账本记 `Override` |
 | S7 | `treesitter` + `repomap` | `go test ./internal/repomap` | `repo_small` golden 通过 |
 | S8 | `edit` | `go test ./internal/edit` | `testdata/edit/*` 全绿 |
@@ -318,3 +318,48 @@ go test -tags smoke ./internal/provider/openai -run TestSmoke -v
 ```
 
 它验证 `DEEPSEEK.md §9` 里三件必须实测才知道的事：流式是否带真实 usage、`stream_options.include_usage` 是否被接受、本地 o200k 计数与服务端 `prompt_tokens` 的偏差。
+
+---
+
+## 13. 账本与预算闸门（`ledger` + `budget`）
+
+```powershell
+tw cost        # 今天（北京时间自然日）
+tw cost --all  # 全部历史
+```
+
+输出口径：花费/上限/百分比、轮次（其中几轮是估的）、token 输入输出、高峰与"解锁硬上"各花了多少、按当前价还能跑几轮、账本路径。**只读**：不刷牌价、不发请求、不改账本。
+
+### 13.1 账本（`internal/ledger`）
+
+1. `~/.tokenwatch/ledger.jsonl`（`TW_LEDGER` 可覆盖，测试用），一轮一行，`O_APPEND` 单次写入——多开 `tw` 也不会互相截断。
+2. **只追加**。不改、不压缩、不"修正历史"：账对不上时要能看见原始记录。
+3. 汇总按**币种**过滤 + 按 `since` 过滤；缺 `currency` 的记录拒绝写入（否则日额度会跨币种混算），缺 `ts` 同理。
+4. 坏行**不报错、只计数**（`Aggregate.Bad`）。报错会让人打不开账本，静默吞掉会让人以为数据完整——所以计数，并由 `tw cost` 显式提示"有 N 行读不懂"。
+5. `Record` 沿用 `DESIGN §4` 字段；`SourceOf(llm.UsageSource)` 负责把传输层的三态映射成账本的 `reported/estimated/mixed`，不让上层拼字符串。
+
+### 13.2 闸门（`internal/budget`）
+
+`Guard.Preflight(Estimate)` 的顺序是硬约定：**锁 → 预算逐档 → 拒发**。
+
+- **`Preflight` 只读**：不写账本、不碰 provider。`Guard` 没有 provider 字段，结构上就发不出请求；拒发时账本条数不变（有测试守着）。
+- **保守估算**：预检时还不知道缓存命中率，输入一律按"全未命中"计价。宁可高估提前降级，也不让账单在请求发出后才超限。
+- **降级累积**：L2 含 L1、L3 含 L1+L2。跳档等于跳过两级，所以 `degradeTo(lv, est, cfg)` 一次算出"降到第 N 档"的结果，而不是每档只做自己的减量。
+- **单轮上限降不掉**：无地图可砍、无历史可压时只能 Reject，且拒发原因直接指向 `max_tokens_per_turn`，不说"额度不够"这种误导话。
+- **Reject 是最后一档，不是默认响应**：默认路径是 `None`。
+- **日界按北京时间自然日**（`00:00` 重置），不是 UTC、也不是"最近 24 小时"——用户看的是日历。
+- `Commit` 是唯一写入口：补齐 `currency` / `ts` 后追加。
+
+### 13.3 高峰锁（`budget.Lock`）
+
+- 作用域 = **当前时段**，不是当天：09:30 解锁到 12:00；14:00 再进高峰重新上锁。
+- 输错 3 次本会话封住（`MaxUnlockAttempts`），之后**即使密码正确也不放行**；次数留在 `Lock.Fails()`，供写进账本 `Note`。
+- 密码比较用 `crypto/subtle.ConstantTimeCompare`。
+- **非 TTY 不给入口**（`UnlockNoTTY`）：脚本里一个回车就能绕过的东西不叫护栏。唯一例外是 `--peak-override` 走 `ForceUnlock`——同样校验密码与次数，只跳过 TTY 检查，"万能钥匙"这条路堵死。
+- 锁状态只活在进程内存：重启 `tw` 要重新解锁，避免"昨天解过一次"被无意识继承。
+- **锁优先于预算**：锁定时刻不算降级方案，只给"这轮多少钱"和"多久后恢复空闲价"；否则等于暗示"降级一下就能发"。
+
+### 13.4 测试形态
+
+`budget` / `ledger` 用**表驱动 Go 测试**，没有 JSON fixture。断言的是一串行为（档位、prompt 减到多少、账本有没有被写、跨 12:00 与 14:00 分别什么状态），用 Go 写比 JSON 少一层翻译，也更难"改 fixture 让它变绿"。覆盖：五级阶梯各一例（含"额度充足"的对照例）、峰谷精确 2 倍、拒发不动账本、单轮上限不可降级、输出按上限截断、锁的六种行为、账本跨日/跨币种/坏行。
+

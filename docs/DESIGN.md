@@ -268,6 +268,8 @@ type Decision struct {
 }
 ```
 
+> **S5 落地时的签名差异**（上面这段是最初草案，以代码为准）：`Guard` 从接口改成具体类型 `budget.Guard`（构造输入是 `Options{Config, Table, Holidays, Ledger, Now, TTY}`，`Now` 供测试注入时钟、`TTY` 供锁判断）；`Preflight(est budget.Estimate)` 不再收 `llm.Request`——闸门不该看懂请求体，只需要 token 量与"其中地图/历史各占多少"；`Decision.Degrade` 改名 `Level`（`LevelLocked=-1` 与 `LevelReject=4` 也在档位里，`Locked` 布尔保留给文案）；`Ledger.Sum(since, currency)` 用币种字符串而不是 `Filter` 结构体；`Record.Source` 用 `string`（`reported/estimated/mixed`）并配 `ledger.SourceOf(llm.UsageSource)` 做映射，避免账本包反向依赖 `llm`。详见 `SKELETON §13`。
+
 ---
 
 ## 5. 一轮对话的数据流（含检查点）

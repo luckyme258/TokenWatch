@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/luckyme258/tokenwatch/internal/config"
+	"github.com/luckyme258/tokenwatch/internal/ledger"
 	"github.com/luckyme258/tokenwatch/internal/pricing"
 )
 
@@ -26,6 +28,7 @@ const helpText = `tw - 以 API 账单控制为核心的 AI 编码助手
   tw --version           打印版本
   tw --help              打印本帮助
   tw price               打印当前计费时段、锁定状态与牌价
+  tw cost                打印今日账单（--all 看全部历史）
   tw key                 查看 API Key 状态（掩码 + 来源）
   tw key set             录入 API Key（从标准输入读，或跟在命令后）
   tw key import          把环境变量里的 Key 转存进文件
@@ -35,7 +38,8 @@ const helpText = `tw - 以 API 账单控制为核心的 AI 编码助手
 Key 解析顺序：环境变量 DEEPSEEK_API_KEY 优先，其次 ~/.tokenwatch/key。
 Key 从不写进 config.toml：config 会被提交和同步，key 不该在那里。
 
-REPL（/add /map /cost /unlock 等）后续接入。
+账本 ~/.tokenwatch/ledger.jsonl：一轮一行、只追加；日额度按北京时间的自然日重置。
+REPL（/add /map /unlock 等）后续接入。
 文档: docs/DESIGN.md（设计与计价）、docs/DEEPSEEK.md（对接细节）、docs/SKELETON.md（目录与进度）
 `
 
@@ -54,6 +58,8 @@ func main() {
 		fmt.Print(helpText)
 	case "price":
 		err = cmdPrice()
+	case "cost":
+		err = cmdCost(args[1:])
 	case "key":
 		err = cmdKey(args[1:])
 	default:
@@ -136,6 +142,110 @@ func cmdPrice() error {
 	}
 
 	return nil
+}
+
+// cmdCost 打印账单。默认当天（北京时间零点起），--all 看全部历史。
+//
+// 只读：不刷新牌价、不发请求、不改账本。它是"我到底花了多少"的唯一入口，
+// 所以宁可不给预测，也不许在这里偷偷写入任何东西。
+func cmdCost(args []string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	all := false
+	for _, a := range args {
+		switch strings.TrimSpace(a) {
+		case "--all", "-a":
+			all = true
+		case "":
+		default:
+			return fmt.Errorf("未知参数 %q\n用法: tw cost [--all]", a)
+		}
+	}
+
+	led := ledger.Open("")
+	now := time.Now()
+
+	var since time.Time
+	scope := "全部历史"
+	if !all {
+		since = bjMidnight(now)
+		scope = "今天（" + since.Format("01-02 15:04") + " 起，北京时间）"
+	}
+
+	agg, err := led.Sum(since, cfg.Currency)
+	if err != nil {
+		return err
+	}
+
+	limit := cfg.MaxCostPerDay
+	remain := limit - agg.Cost
+	if remain < 0 {
+		remain = 0
+	}
+	pct := 0
+	if limit > 0 {
+		pct = int(math.Round(agg.Cost / limit * 100))
+	}
+
+	fmt.Printf("tw 账单 · %s\n\n", scope)
+	fmt.Printf("花费  %s", pricing.Money(cfg.Currency, agg.Cost))
+	if !all {
+		fmt.Printf(" / %s（%d%%）· 剩 %s", pricing.Money(cfg.Currency, limit), pct,
+			pricing.Money(cfg.Currency, remain))
+	}
+	fmt.Println()
+	fmt.Printf("轮次  %d 轮", agg.Turns)
+	if agg.Estimated > 0 {
+		fmt.Printf("（其中 %d 轮是估算：上游没给 usage 或只给了一部分）", agg.Estimated)
+	}
+	fmt.Println()
+	fmt.Printf("token 输入 %d · 输出 %d\n", agg.Prompt, agg.Completion)
+
+	if agg.PeakCost > 0 || agg.OverrideCost > 0 {
+		fmt.Printf("构成  高峰 %s", pricing.Money(cfg.Currency, agg.PeakCost))
+		if agg.OverrideCost > 0 {
+			fmt.Printf(" · 解锁硬上 %s（这些本可以等空闲省一半）",
+				pricing.Money(cfg.Currency, agg.OverrideCost))
+		}
+		fmt.Println()
+	}
+
+	// 按当前时段价估"还能跑几轮"：典型一轮 14.8k 输入 + 600 输出，全未命中（保守）。
+	// 只在看当天时有意义——"全部历史"没有额度剩余可言。
+	if !all && remain > 0 {
+		pe, cerr := pricing.Cost(pricing.Default(), pricing.HolidaysDefault(), cfg.Model.Edit,
+			cfg.Currency, pricing.Tokens{Miss: 14800, Out: 600}, now)
+		if cerr == nil && pe.Cost > 0 {
+			fmt.Printf("参考  按当前价，余下额度约还能跑 %d 轮（每轮 14.8k 输入 + 600 输出，全未命中）\n",
+				int(remain/pe.Cost))
+		}
+	}
+
+	if agg.Bad > 0 {
+		fmt.Printf("注意  账本有 %d 行读不懂（被外部改过或写坏？），这些记录没算进上面的数\n", agg.Bad)
+	}
+	if agg.Turns > 0 {
+		fmt.Printf("区间  %s → %s\n",
+			agg.First.In(pricing.Beijing).Format("01-02 15:04"),
+			agg.Last.In(pricing.Beijing).Format("01-02 15:04"))
+	} else {
+		fmt.Printf("提示  这段时间还没记过账；跑过一轮真请求后才会出现数据\n")
+	}
+	fmt.Printf("账本  %s\n", led.FilePath())
+
+	w := pricing.At(now, pricing.HolidaysDefault())
+	if w.Peak && cfg.PeakLock {
+		fmt.Printf("提示  现在是高峰，等 %s再跑就按空闲价（省一半）\n", humanDur(w.Next.Sub(w.Now)))
+	}
+	return nil
+}
+
+// bjMidnight 返回北京时间当天零点：日额度按日历日重置，不按"最近 24 小时"。
+func bjMidnight(t time.Time) time.Time {
+	bj := t.In(pricing.Beijing)
+	return time.Date(bj.Year(), bj.Month(), bj.Day(), 0, 0, 0, 0, pricing.Beijing)
 }
 
 func reasonText(r pricing.Reason) string {
