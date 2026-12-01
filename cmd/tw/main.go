@@ -5,8 +5,12 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/luckyme258/tokenwatch/internal/config"
@@ -22,8 +26,16 @@ const helpText = `tw - 以 API 账单控制为核心的 AI 编码助手
   tw --version           打印版本
   tw --help              打印本帮助
   tw price               打印当前计费时段、锁定状态与牌价
+  tw key                 查看 API Key 状态（掩码 + 来源）
+  tw key set             录入 API Key（从标准输入读，或跟在命令后）
+  tw key import          把环境变量里的 Key 转存进文件
+  tw key unset           删除已保存的 Key
+  tw key path            打印 Key 文件路径
 
-M0 阶段仅以上入口可用；REPL（/add /map /cost /unlock 等）后续接入。
+Key 解析顺序：环境变量 DEEPSEEK_API_KEY 优先，其次 ~/.tokenwatch/key。
+Key 从不写进 config.toml：config 会被提交和同步，key 不该在那里。
+
+REPL（/add /map /cost /unlock 等）后续接入。
 文档: docs/DESIGN.md（设计与计价）、docs/DEEPSEEK.md（对接细节）、docs/SKELETON.md（目录与进度）
 `
 
@@ -42,6 +54,8 @@ func main() {
 		fmt.Print(helpText)
 	case "price":
 		err = cmdPrice()
+	case "key":
+		err = cmdKey(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "未知命令 %q\n\n%s", args[0], helpText)
 		os.Exit(2)
@@ -112,6 +126,11 @@ func cmdPrice() error {
 	} else {
 		fmt.Printf("配置  %s\n", cfg.Path)
 	}
+	if key, src, kerr := config.ResolveKey(cfg); kerr == nil {
+		fmt.Printf("凭据  %s（%s）\n", config.MaskKey(key), src)
+	} else {
+		fmt.Println("凭据  未配置，真连 API 前先 tw key set")
+	}
 	if cfg.UsingDefaultPassword() {
 		fmt.Printf("提示  解锁密码仍为默认值，建议改为自己的密码\n")
 	}
@@ -172,4 +191,104 @@ func humanDur(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%d 天 %d 小时", int(d.Hours())/24, int(d.Hours())%24)
 	}
+}
+
+// cmdKey 管 API Key 的录入、查看与删除。
+//
+// 只做三件事：把 key 写进一个 0600 的文件、告诉你它从哪来的、允许你删掉。
+// 不做"帮你验证 key 能不能用"——那要发一次真实请求，属于计费行为，不该藏在管理命令里。
+func cmdKey(args []string) error {
+	sub := "show"
+	if len(args) > 0 {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+
+	cfg, err := config.Load()
+	if err != nil && sub != "path" {
+		return err
+	}
+
+	switch sub {
+	case "path":
+		fmt.Println(config.KeyPath())
+		return nil
+
+	case "set":
+		if len(args) > 1 {
+			fmt.Fprintln(os.Stderr, "注意  把 Key 写在命令行会留在 shell 历史里；更稳的是管道：\"sk-...\" | tw key set")
+			return saveKey(strings.Join(args[1:], " "))
+		}
+		raw, err := readKeyInput()
+		if err != nil {
+			return err
+		}
+		return saveKey(raw)
+
+	case "import":
+		env := cfg.Provider["deepseek"].EnvKey
+		v := strings.TrimSpace(os.Getenv(env))
+		if v == "" {
+			return fmt.Errorf("环境变量 %s 为空，没有可导入的 Key", env)
+		}
+		fmt.Printf("来源  %s\n", env)
+		return saveKey(v)
+	case "unset":
+		path := config.KeyPath()
+		if err := os.Remove(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("Key 文件本就不存在：%s\n", path)
+				return nil
+			}
+			return fmt.Errorf("删除 %s: %w", path, err)
+		}
+		fmt.Printf("已删除 %s\n", path)
+		if env := cfg.Provider["deepseek"].EnvKey; strings.TrimSpace(os.Getenv(env)) != "" {
+			fmt.Printf("注意  环境变量 %s 还在，运行期会继续优先用它\n", env)
+		}
+		return nil
+
+	case "show", "":
+		key, source, rerr := config.ResolveKey(cfg)
+		if rerr != nil {
+			return rerr
+		}
+		fmt.Printf("状态  %s\n", source)
+		fmt.Printf("Key   %s（%d 字符）\n", config.MaskKey(key), len(key))
+		fmt.Println("说明  环境变量优先于文件；两者都没有时不会发起任何请求")
+		return nil
+	}
+
+	return fmt.Errorf("未知子命令 key %s\n用法: tw key [set|show|import|unset|path]", sub)
+}
+
+func saveKey(raw string) error {
+	path, err := config.SaveKey(raw)
+	if err != nil {
+		return err
+	}
+	k, _ := config.CleanKey(raw)
+	fmt.Printf("已保存  %s\n", path)
+	fmt.Printf("Key     %s\n", config.MaskKey(k))
+	fmt.Println("提示  权限 0600；Windows 下 0600 只影响只读位，不构成 ACL 隔离")
+	return nil
+}
+
+// readKeyInput 在终端里按"回车一行"读；在管道里读到 EOF，两种场景都能用。
+func readKeyInput() (string, error) {
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stderr, "粘贴 API Key 后回车（屏幕上会显示明文）: ")
+		sc := bufio.NewScanner(os.Stdin)
+		if sc.Scan() {
+			return sc.Text(), nil
+		}
+		if err := sc.Err(); err != nil {
+			return "", err
+		}
+		return "", errors.New("没有读到输入")
+	}
+	b, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return "", fmt.Errorf("读标准输入: %w", err)
+	}
+	return string(b), nil
 }

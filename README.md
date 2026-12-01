@@ -2,7 +2,7 @@
 
 以 **API 账单控制** 为核心的 AI 编码助手，纯 Go 实现、无 CGo。
 
-当前状态：**M0 骨架**。已能编译、能跑 `tw --version` 与 `tw price`；REPL、仓库地图、SEARCH/REPLACE 编辑、账本在后续里程碑接入。
+当前状态：**S3 完成**。已能编译、跑 `tw --version` / `tw price`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）已落地并有测试；REPL、仓库地图、SEARCH/REPLACE 编辑、账本在后续里程碑接入。
 
 ## 三条设计主线
 
@@ -27,11 +27,21 @@
 .\tw.exe price
 ```
 
-API Key 只从环境变量读取，**不要**写进配置文件：
+API Key 有两种放法，**都不要**写进 `config.toml`（config 会被提交和同步）：
 
 ```powershell
+# 方式一：环境变量（临时、按终端生效，优先级最高）
 $env:DEEPSEEK_API_KEY = "sk-..."
+
+# 方式二：存进文件（长期；0600，路径 ~/.tokenwatch/key）
+"sk-..." | .\tw.exe key set
+
+.\tw.exe key          # 查看状态：掩码 + 来源（环境变量 / 文件）
+.\tw.exe key import   # 把当前环境变量里的 Key 转存进文件
+.\tw.exe key unset    # 删除已保存的 Key
 ```
+
+解析顺序是**环境变量优先、文件兜底**；两者都没有时不会发起任何请求，`tw price` 会提示"凭据 未配置"。
 
 配置文件 `~/.tokenwatch/config.toml`（不存在时全部走默认值）：
 

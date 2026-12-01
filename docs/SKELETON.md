@@ -292,3 +292,29 @@ go run ./tools/priceupdate -dump  # 打印抓到的 12 个数，排查解析问�
 - 无差异时**不写盘**，否则每次跑都产生一条只改 `verified_at` 的无意义提交。代价是 `verified_at` 只在真调价那天前进，与 `pricing.StaleAfter`（90 天）配合时，语义是"上次确认价格变动的时间"而不是"上次跑脚本的时间"。
 - 写回会做一次数字规范化（`0.30` → `0.3`），语义相同；因此真出现调价时，diff 里除了价格行还会有这一处一个字符的整形。
 - 页面快照可存 `testdata/pricing/`，用 `-url-cny file:///...` 离线跑，CI 里不必联网。
+
+---
+
+## 12. API Key 管理（`tw key`）
+
+```powershell
+"sk-..." | tw key set   # 写 ~/.tokenwatch/key（0600），不写进 config.toml
+tw key                  # 掩码 + 来源（环境变量 / 文件）
+tw key import           # 把 DEEPSEEK_API_KEY 转存进文件
+tw key unset            # 删除文件（环境变量仍在时会提醒）
+tw key path             # 打印路径（TW_KEY 可覆盖，测试用）
+```
+
+三条约定：
+
+1. **解析顺序**：环境变量 `provider.deepseek.env_key` 优先，`~/.tokenwatch/key` 兜底。两者都没有时任何请求都不该被发出，`tw price` 会直接显示「凭据 未配置」。
+2. **校验在写入前**：去掉首尾空白与包裹引号，拒绝 <20 字符、含空格、含非 ASCII 的输入——这三类正好对应"复制时多带了一个换行""shell 里多打了一对引号""粘进了中文说明"三种真实手滑。
+3. **不做在线验证**。`tw key show` 不验证 key 是否有效，因为验证本身要发一次计费请求；有效性由 S4 冒烟或第一次真实调用暴露。
+
+真实冒烟（S4 验收）不挂在 `go test ./...` 上，要显式开标签，避免日常测试顺手扣费：
+
+```powershell
+go test -tags smoke ./internal/provider/openai -run TestSmoke -v
+```
+
+它验证 `DEEPSEEK.md §9` 里三件必须实测才知道的事：流式是否带真实 usage、`stream_options.include_usage` 是否被接受、本地 o200k 计数与服务端 `prompt_tokens` 的偏差。
