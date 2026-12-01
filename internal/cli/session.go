@@ -21,7 +21,9 @@ import (
 	"github.com/luckyme258/tokenwatch/internal/llm"
 	"github.com/luckyme258/tokenwatch/internal/pricing"
 	"github.com/luckyme258/tokenwatch/internal/provider"
+	"github.com/luckyme258/tokenwatch/internal/repomap"
 	"github.com/luckyme258/tokenwatch/internal/tokens"
+	"github.com/luckyme258/tokenwatch/internal/treesitter"
 )
 
 // Options 是构造会话的全部输入。测试靠它注入时钟、假 provider 与非 TTY。
@@ -67,6 +69,14 @@ type Session struct {
 	tbl *pricing.Table
 	hol *pricing.Holidays
 
+	// 仓库地图：惰性构建（首次用时才扫），随 /add 与问题变化重渲染。
+	root      string
+	idx       *treesitter.Index
+	mapText   string
+	mapTokens int
+	mapNodes  int
+	mapNote   string // 索引失败/为空时给用户的一句话原因
+
 	last lastTurn
 }
 
@@ -80,11 +90,12 @@ type lastTurn struct {
 type tokenStats struct {
 	System   int
 	Files    int
+	Map      int
 	History  int
 	Question int
 }
 
-func (t tokenStats) Total() int { return t.System + t.Files + t.History + t.Question }
+func (t tokenStats) Total() int { return t.System + t.Files + t.Map + t.History + t.Question }
 
 // New 构造会话。
 func New(o Options) (*Session, error) {
@@ -136,34 +147,45 @@ const systemPrompt = `你是 tokenwatch 的编码助手。回答用中文，直�
 - 不确定就说不确定，并指出需要看哪个文件/命令，而不是猜。
 - 代码改动给最小可行的片段，不要重贴整文件。`
 
-// systemMessage 组装 system 段：固定提示 + chat files（按路径排序，保证前缀稳定）。
-func (s *Session) systemMessage() string {
-	if len(s.files) == 0 {
-		return systemPrompt
+// systemMessage 组装 system 段：固定提示 + chat files + 仓库地图。
+//
+// 顺序刻意如此：变化最少的东西在前、变化最快的东西在后。API 的缓存按前缀命中，
+// 把地图（每轮会因 personalization 微调）放最后，前面那段仍然能命中。
+func (s *Session) systemMessage(withMap bool) string {
+	var b strings.Builder
+	b.WriteString(systemPrompt)
+	if len(s.files) > 0 {
+		b.WriteString("\n\n当前上下文文件（用户用 /add 指定）：\n")
+		for _, p := range s.chatPaths() {
+			b.WriteString("\n--- ")
+			b.WriteString(p)
+			b.WriteString("\n")
+			b.WriteString(s.files[p])
+			if !strings.HasSuffix(s.files[p], "\n") {
+				b.WriteString("\n")
+			}
+		}
 	}
+	if withMap && s.mapText != "" {
+		b.WriteString("\n\n仓库地图（路径: 符号 :行区间；先按它定位，读具体文件再动手）：\n")
+		b.WriteString(s.mapText)
+	}
+	return b.String()
+}
+
+// chatPaths 返回排序后的 chat files 路径。
+func (s *Session) chatPaths() []string {
 	paths := make([]string, 0, len(s.files))
 	for p := range s.files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	var b strings.Builder
-	b.WriteString(systemPrompt)
-	b.WriteString("\n\n当前上下文文件（用户用 /add 指定）：\n")
-	for _, p := range paths {
-		b.WriteString("\n--- ")
-		b.WriteString(p)
-		b.WriteString("\n")
-		b.WriteString(s.files[p])
-		if !strings.HasSuffix(s.files[p], "\n") {
-			b.WriteString("\n")
-		}
-	}
-	return b.String()
+	return paths
 }
 
 // buildMessages 组装整轮 payload。keepTurns <= 0 表示历史全带。
-func (s *Session) buildMessages(question string, keepTurns int) []llm.Message {
-	msgs := []llm.Message{{Role: llm.RoleSystem, Content: s.systemMessage()}}
+func (s *Session) buildMessages(question string, keepTurns int, withMap bool) []llm.Message {
+	msgs := []llm.Message{{Role: llm.RoleSystem, Content: s.systemMessage(withMap)}}
 	hist := s.history
 	if keepTurns > 0 && len(hist) > keepTurns*2 {
 		hist = hist[len(hist)-keepTurns*2:]
@@ -174,17 +196,21 @@ func (s *Session) buildMessages(question string, keepTurns int) []llm.Message {
 }
 
 // count 估算各类 token，供预检与 /tokens 使用。
-func (s *Session) count(question string) tokenStats {
+func (s *Session) count(question string, withMap bool) tokenStats {
 	sys := s.enc.Count(systemPrompt)
 	var files int
 	for _, c := range s.files {
 		files += s.enc.Count(c)
 	}
-	hist := s.enc.CountMessages(s.history)
+	mapTok := 0
+	if withMap {
+		mapTok = s.mapTokens
+	}
 	return tokenStats{
 		System:   sys,
 		Files:    files,
-		History:  hist,
+		Map:      mapTok,
+		History:  s.enc.CountMessages(s.history),
 		Question: s.enc.Count(question),
 	}
 }
@@ -196,13 +222,14 @@ func (s *Session) Submit(ctx context.Context, question string) {
 		return
 	}
 	now := s.now()
-	stats := s.count(question)
-	histTokens := stats.History
+	s.buildMap(question, s.cfg.MapTokens)
+	stats := s.count(question, true)
 	est := budget.Estimate{
 		Model:   s.model,
 		Prompt:  stats.Total(),
 		Output:  s.cfg.MaxOutTokens,
-		History: histTokens,
+		Map:     stats.Map,
+		History: stats.History,
 		Turns:   len(s.history) / 2,
 	}
 	d, err := s.guard.Preflight(est)
@@ -222,16 +249,17 @@ func (s *Session) Submit(ctx context.Context, question string) {
 		return
 	}
 
-	// 降级要落到 payload 上，不能只落在数字上：说砍了历史就必须真的砍。
+	// 降级要落到 payload 上，不能只落在数字上：说砍了地图就别带地图，说压历史就真的只带 3 轮。
 	keepTurns := 0
 	if d.Level >= budget.LevelShrinkHistory {
 		keepTurns = 3
 	}
+	withMap := d.Level < budget.LevelDropMap
 	model := s.model
 	if d.Level >= budget.LevelSingleModel {
 		model = s.cfg.Model.Edit
 	}
-	msgs := s.buildMessages(question, keepTurns)
+	msgs := s.buildMessages(question, keepTurns, withMap)
 
 	if d.Level != budget.LevelNone {
 		fmt.Fprintf(s.out, "↘ 降级 %s：本轮估 %s\n", d.Level, s.money(d.Cost))
@@ -321,6 +349,46 @@ func (s *Session) Submit(ctx context.Context, question string) {
 
 	fmt.Fprintf(s.out, "  %s · 今日 %s\n\n",
 		s.summaryLine(rec, usage, cost), s.todayLine())
+}
+
+// buildMap 惰性扫描仓库并渲染地图。
+//
+// 索引（Scan）只做一次；地图每轮重渲染，因为它依赖 personalization
+// （当前 chat files + 本轮问题里点到的名字）。重渲染是纯内存计算，不发请求、不花钱。
+func (s *Session) buildMap(prompt string, budget int) {
+	if s.idx == nil {
+		root := s.root
+		if root == "" {
+			if wd, err := os.Getwd(); err == nil {
+				root = wd
+			} else {
+				root = "."
+			}
+			s.root = root
+		}
+		idx, err := treesitter.Scan(root)
+		if err != nil {
+			s.mapNote = "扫描失败：" + err.Error()
+			s.mapText, s.mapTokens, s.mapNodes = "", 0, 0
+			return
+		}
+		s.idx = idx
+		if len(idx.Files) == 0 {
+			s.mapNote = "当前目录没有可索引的源码（支持 .go / .py / .ts / .js）"
+		}
+	}
+	if s.idx == nil || len(s.idx.Files) == 0 {
+		s.mapText, s.mapTokens, s.mapNodes = "", 0, 0
+		return
+	}
+	g := repomap.Build(repomap.Options{Index: s.idx, ChatFiles: s.chatPaths(), Prompt: prompt})
+	m := g.Render(s.idx, s.enc, budget)
+	s.mapText, s.mapTokens, s.mapNodes = m.Text, m.Tokens, m.Nodes
+}
+
+// MapInfo 暴露地图状态给命令层（/map 与 /tokens）。
+func (s *Session) MapInfo() (text string, tokens, nodes int, note string) {
+	return s.mapText, s.mapTokens, s.mapNodes, s.mapNote
 }
 
 // note 把"这轮有什么不对"写进账本，事后能看出来。

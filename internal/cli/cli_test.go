@@ -104,6 +104,9 @@ func newHarness(t *testing.T, at string, tty bool, mod func(*config.Config)) *ha
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// 让地图扫描落在空目录上：测试不该依赖仓库本身的文件数量，
+	// 否则以后往 internal/cli 里加个文件，用例的 token 就变了。
+	sess.root = t.TempDir()
 	return &harness{sess: sess, led: led, out: out, errw: errw, fp: fp, cfg: cfg}
 }
 
@@ -211,7 +214,7 @@ func TestShrinkHistoryActuallyTrimsPayload(t *testing.T) {
 			llm.Message{Role: llm.RoleAssistant, Content: filler(i)})
 	}
 
-	stats := h.sess.count("这一轮的问题")
+	stats := h.sess.count("这一轮的问题", true)
 	kept := h.sess.enc.CountMessages(h.sess.history[len(h.sess.history)-6:])
 	shrunkPrompt := stats.System + stats.Files + kept + stats.Question
 
@@ -255,6 +258,100 @@ func TestShrinkHistoryActuallyTrimsPayload(t *testing.T) {
 
 func writeFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+// makeRepo 造一个最小仓库：两个文件、每个文件几个符号。
+func makeRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(dir, "pkg", "core.go"),
+		"package pkg\n\ntype Engine struct{ ID string }\n\nfunc StartEngine(id string) *Engine { return &Engine{ID: id} }\n\nfunc (e *Engine) Stop() error { return nil }\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(dir, "main.go"),
+		"package main\n\nfunc main() {\n\t_ = pkg.StartEngine(\"x\")\n}\n"); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestMapInjectedIntoSystemPrompt(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	h.sess.root = makeRepo(t)
+	h.sess.Submit(context.Background(), "StartEngine 在哪")
+
+	if h.fp.calls != 1 {
+		t.Fatalf("应发 1 次，实际 %d", h.fp.calls)
+	}
+	sys := h.fp.reqs[0].Messages[0]
+	if sys.Role != llm.RoleSystem {
+		t.Fatalf("首条应为 system，实际 %s", sys.Role)
+	}
+	if !strings.Contains(sys.Content, "仓库地图") || !strings.Contains(sys.Content, "pkg/core.go") {
+		t.Fatalf("system 里没有仓库地图:\n%s", sys.Content)
+	}
+	if !strings.Contains(sys.Content, "StartEngine") {
+		t.Fatalf("地图里应出现 StartEngine:\n%s", sys.Content)
+	}
+	if h.sess.last.decision.Estimate.Map == 0 {
+		t.Fatal("Estimate.Map 应等于地图 token，否则预检没法把它算进预算")
+	}
+}
+
+// TestDropMapRemovesMapFromPayload：降级到 DropMap 时，地图必须从 system 里消失，
+// 而不是只在估算数字里减掉。
+func TestDropMapRemovesMapFromPayload(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	h.sess.root = makeRepo(t)
+	h.sess.buildMap("", h.cfg.MapTokens)
+
+	withMap := h.sess.count("问题", true)
+	noMap := h.sess.count("问题", false)
+	if withMap.Map == 0 || withMap.Total() <= noMap.Total() {
+		t.Fatalf("用例前提不成立：地图没进 token 统计（%d vs %d）", withMap.Total(), noMap.Total())
+	}
+
+	now := pt(t, "2026-12-02 20:00")
+	tbl, hol := pricing.Default(), pricing.HolidaysDefault()
+	full, err := pricing.Cost(tbl, hol, h.cfg.Model.Edit, "CNY",
+		pricing.Tokens{Miss: withMap.Total(), Out: h.cfg.MaxOutTokens}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut, err := pricing.Cost(tbl, hol, h.cfg.Model.Edit, "CNY",
+		pricing.Tokens{Miss: noMap.Total(), Out: h.cfg.MaxOutTokens}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.sess.cfg.MaxCostPerDay = (full.Cost + cut.Cost) / 2
+	h.sess.guard = budget.New(budget.Options{Config: h.sess.cfg, Ledger: h.led, Now: h.sess.now, TTY: false})
+
+	h.sess.Submit(context.Background(), "问题")
+	if h.fp.calls != 1 {
+		t.Fatalf("应发 1 次，实际 %d", h.fp.calls)
+	}
+	if got := h.sess.last.decision.Level; got != budget.LevelDropMap {
+		t.Fatalf("应判为 DropMap，实际 %v", got)
+	}
+	if strings.Contains(h.fp.reqs[0].Messages[0].Content, "仓库地图") {
+		t.Fatal("DropMap 档的 payload 里不该还有地图")
+	}
+}
+
+func TestMapCommandReportsBudget(t *testing.T) {
+	h := newHarness(t, "2026-12-02 20:00", false, nil)
+	h.sess.root = makeRepo(t)
+	h.sess.command(context.Background(), "/map --budget 100")
+	out := h.out.String()
+	if !strings.Contains(out, "token") || !strings.Contains(out, "pkg/core.go") {
+		t.Fatalf("/map 输出不对:\n%s", out)
+	}
+	if !strings.Contains(out, "/ 100") {
+		t.Fatalf("/map 应显示 --budget 指定的预算:\n%s", out)
+	}
 }
 
 func TestUnknownCommandSuggests(t *testing.T) {

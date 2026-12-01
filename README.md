@@ -2,11 +2,11 @@
 
 以 **API 账单控制** 为核心的 AI 编码助手，纯 Go 实现、无 CGo。
 
-当前状态：**S6 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）已落地并有测试；仓库地图、SEARCH/REPLACE 编辑在后续里程碑接入。
+当前状态：**S7 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost` / `tw key`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）、`treesitter` + `repomap`（仓库地图，`/map` 预览）已落地并有测试；SEARCH/REPLACE 编辑在 S8 接入。
 
 ## 三条设计主线
 
-1. **仓库地图**：tree-sitter 提符号 + personalized PageRank 挑选，按预算裁剪后注入，不把整个代码库塞给模型。
+1. **仓库地图**：Go 用 `go/ast` 精确取符号、TS/JS/Python 用声明行正则兜底（不引 CGo 的 tree-sitter），再按 personalized PageRank 挑选，按 token 预算裁剪后注入，不把整个代码库塞给模型。
 2. **结构化编辑**：模型输出 SEARCH/REPLACE 块，不回写整个文件。
 3. **账本 + 护栏 + 高峰锁**：每轮请求前预判、请求后记账；DeepSeek 峰谷价按北京时间自动切换，高峰时段默认锁住，需密码放行。
 
@@ -33,7 +33,7 @@
 .\tw.exe
 ```
 
-REPL 里的命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/clear` `/exit`，`/help` 看全部。
+REPL 里的命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/map` `/clear` `/exit`，`/help` 看全部。
 
 API Key 有两种放法，**都不要**写进 `config.toml`（config 会被提交和同步）：
 

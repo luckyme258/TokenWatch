@@ -196,7 +196,7 @@ API Key 只从环境变量读，**不写进 config**（config 会被提交或同
 | S4 | 真连 DeepSeek 冒烟 | `tw.exe price` + 手工一轮问答 | 见 `DEEPSEEK.md §9` 五条 |
 | S5 | `ledger` + `budget/{guard,lock}.go` + `tw cost` | `go test ./internal/budget ./internal/ledger` | 全绿；**1 元/天撞上限时按 `DropMap → ShrinkHistory → SingleModel → Reject` 逐级降级，Reject 是最后一档而非默认响应**；`tw cost` 能打印当日账单 |
 | S6 | `cli` REPL + `tw chat` + dry-run 假 provider | `go test ./internal/cli` + `tw chat --dry-run` | 锁/拒发时**零请求**（测试断言 provider 调用数）；解锁后账本 `Override=true`；dry-run 全链跑通且账本写 `*.dryrun.jsonl` |
-| S7 | `treesitter` + `repomap` | `go test ./internal/repomap` | `repo_small` golden 通过 |
+| S7 | `treesitter` + `repomap` + `/map` | `go test ./internal/repomap ./internal/treesitter ./internal/cli` | `repo_small` golden 逐字通过；地图进 system 尾部；`DropMap` 档 payload 里真的没有地图 |
 | S8 | `edit` | `go test ./internal/edit` | `testdata/edit/*` 全绿 |
 
 **S1 提前**：`pricing` 全是纯函数，不依赖网络，能最早拿到确定性反馈；也避免"先连真 API 再回头补计价"的返工。
@@ -375,7 +375,7 @@ tw chat --model pro    # 起始模型（不改 config）
 tw chat --peak-override=<密码>
 ```
 
-已实现命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/clear` `/help` `/exit`。
+已实现命令：`/add` `/drop` `/ls` `/tokens` `/price` `/cost` `/unlock` `/model` `/map` `/clear` `/help` `/exit`。
 
 ### 14.1 流程只有一条
 
@@ -396,6 +396,39 @@ tw chat --peak-override=<密码>
 
 ### 14.3 尚未实现（S6b）
 
-`/map`（等 S7 的 repo map）、`/diff` `/undo` `/run` `/auto` `/architect`（等 S8 的编辑与执行）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
+`/diff` `/undo` `/run` `/auto` `/architect`（等 S8 的编辑与执行）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
+
+---
+
+## 15. 仓库地图（S7）
+
+```powershell
+/map                  # 按配置的 map_tokens 预览
+/map --budget 4000    # 只影响这次预览，不改配置
+```
+
+地图是"去哪看代码"的索引，不是上下文全文：每轮按当前问题重渲染，追加在 system 的**最尾部**。
+
+### 15.1 不引 CGo 的 tree-sitter
+
+`build.cmd` 固定 `CGO_ENABLED=0`，而 `smacker/go-tree-sitter`、`go-sitter-forest` 都要 C 库。所以 `internal/treesitter` 做最小实现：Go 走标准库 `go/ast`（精确），TS/JS/Python 用声明行正则 + 缩进/花括号配平——够画地图，不求完整语法。对外只暴露 `Tag`/`File`/`Index`，将来换引擎只改这一层。
+
+扫描规则：`WalkDir` + 跳过 `.git` `node_modules` `vendor` `dist` `build` `.venv` `__pycache__` `testdata` 等目录与所有 `.` 开头目录；单文件上限 512KB、文件数上限 3000；**`*_test.go` 不进地图**（测试天然是引用大户，会把预算整块吃掉却对"去哪改代码"没帮助，要看就用 `/add`）。
+
+### 15.2 排名：自写 PageRank
+
+页图里节点是文件、边是"引用者 → 定义者"，权重 `multiplier × √(引用次数)`。multiplier：chat 文件 ×50、问题里提到 basename ×10、名字长 ×10、私有符号 ×0.1、同名定义过多 ×0.1。PageRank 自写（CSR + 幂迭代，`damp=0.85`、`tol=1e-6`、`maxIter=100`），原因是 gonum 的 PageRank 没有 personalization 与 dangling 重分配参数。
+
+personalization：chat 文件与问题里点到的文件共占 0.9，其余文件平分 0.1；没有种子时全均匀——"我提了这个文件，它的邻居就值得多看两眼"。
+
+### 15.3 渲染
+
+每文件最多 12 个符号，按"对外优先 → 类型/函数优先于常量 → 名字长优先 → 行号小优先"。整块放不下时先退成"文件头 + 首符号"，再不行就截断；渲染出的节点少于 3 个则放宽到 100% 重渲染一次。排序按 rank 降序、同分按路径，保证两次渲染逐字节一致（可做 golden 测试）。
+
+### 15.4 和预算闸门的接缝
+
+地图的 token 记进 `Estimate.Map`，因此预检把它算进这一轮的钱；`LevelDropMap` 档真的把地图从 payload 摘掉（不是只减数字）。system 顺序是**固定提示 → chat files → 地图**：缓存按前缀命中，变化最快的地图放最尾，前面照样命中。
+
+实际效果（本仓库自测）：23 个源码文件、预算 2000，地图 1886 token，`/tokens` 会单列一行"仓库地图 ≈1886（23 个文件，预算 2000）"。
 
 

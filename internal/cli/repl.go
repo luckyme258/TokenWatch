@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 const maxFileBytes = 1 << 20
 
 var commandList = []string{
-	"/add", "/drop", "/ls", "/tokens", "/price", "/cost",
+	"/add", "/drop", "/ls", "/tokens", "/map", "/price", "/cost",
 	"/unlock", "/model", "/clear", "/help", "/exit",
 }
 
@@ -87,6 +88,8 @@ func (s *Session) command(ctx context.Context, line string) bool {
 		s.cmdLS()
 	case "/tokens":
 		s.cmdTokens()
+	case "/map":
+		s.cmdMap(args)
 	case "/price":
 		s.cmdPrice()
 	case "/cost":
@@ -112,6 +115,7 @@ func (s *Session) help() {
   /drop <path...>     移出 chat files
   /ls                 列出 chat files 与各自 token
   /tokens             本轮待发消息的 token 明细
+  /map [--budget N]   当前仓库地图与它实际占的 token
   /price              当前时段、牌价、锁定状态
   /cost [--all]       账本汇总（今日 / 全部）
   /unlock <密码>      高峰解锁（有效到当前时段切换；输错 3 次本会话放弃）
@@ -205,16 +209,59 @@ func (s *Session) cmdLS() {
 func (s *Session) cmdTokens() {
 	// 永远按当前状态重算：用户刚 /add 了文件，看到的就该是加完之后的数量，
 	// 而不是上一轮开工前的快照。
-	stats := s.count("")
+	stats := s.count("", true)
 	prefix := "≈" // 分段计数之和不等于整包计数（每条消息有固定开销），所以标"约"
 	fmt.Fprintln(s.out, "本轮待发消息的 token 明细：")
 	fmt.Fprintf(s.out, "  system 提示   %s%d\n", prefix, stats.System)
 	fmt.Fprintf(s.out, "  chat files    %s%d（%d 个文件）\n", prefix, stats.Files, len(s.files))
-	fmt.Fprintf(s.out, "  历史          %s%d（%d 轮）\n", prefix, stats.History, len(s.history)/2)
+	fmt.Fprintf(s.out, "  仓库地图      %s%d（%d 个文件，预算 %d）\n", prefix, stats.Map, s.mapNodes, s.cfg.MapTokens)
+	// 空历史下 CountMessages 仍会给出固定开销的几 token，写成 0 更不容易让人误会
+	histTok := stats.History
+	if len(s.history) == 0 {
+		histTok = 0
+	}
+	fmt.Fprintf(s.out, "  历史          %s%d（%d 轮）\n", prefix, histTok, len(s.history)/2)
 	fmt.Fprintf(s.out, "  本轮问题      %s%d\n", prefix, stats.Question)
 	if s.last.done {
 		fmt.Fprintf(s.out, "  上一轮整包    %d（预检判档：%s）\n", s.last.decision.Estimate.Prompt, s.last.decision.Level)
 	}
+}
+
+// cmdMap 打印仓库地图。--budget 只影响这次预览，不改配置——
+// 试算"预算加大能多看到多少"应该是免费且无副作用的。
+func (s *Session) cmdMap(args []string) {
+	budget := s.cfg.MapTokens
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--budget" {
+			if i+1 >= len(args) {
+				fmt.Fprintln(s.errw, "用法: /map [--budget N]")
+				return
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n <= 0 {
+				fmt.Fprintf(s.errw, "✗ --budget 要正整数，收到 %q\n", args[i+1])
+				return
+			}
+			budget = n
+			i++
+			continue
+		}
+		fmt.Fprintf(s.errw, "✗ 未知参数 %q（用法 /map [--budget N]）\n", args[i])
+		return
+	}
+
+	s.buildMap("", budget)
+	text, tokens, nodes, note := s.MapInfo()
+	if note != "" && text == "" {
+		fmt.Fprintln(s.out, note)
+		return
+	}
+	if text == "" {
+		fmt.Fprintf(s.out, "地图为空（预算 %d）\n", budget)
+		return
+	}
+	fmt.Fprintf(s.out, "仓库 %s · %d 个文件 · %d / %d token\n\n", s.root, nodes, tokens, budget)
+	fmt.Fprint(s.out, text)
 }
 
 func (s *Session) cmdPrice() {

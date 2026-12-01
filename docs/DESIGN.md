@@ -68,6 +68,10 @@
 - 备选实现：官方 `go-tree-sitter`（CGo，仅作应急分支）、`tmc/lib/treesitter`（purego 运行时加载 `.so`）
 - 切换成本上限：一个文件、一个 `go.mod` 依赖变更
 
+> **S7 落地时的差异（2026-12）**：`gotreesitter` 最终没有引入。`build.cmd` 固定 `CGO_ENABLED=0`，而这条链上能用的纯 Go 运行时要么不成熟、要么实际带 CGo（`go-sitter-forest` 已实测排除）。
+> 于是 `internal/treesitter` 做**最小实现**：Go 用标准库 `go/ast`（精确，符号表与引用都在编译期结构上取），TS/JS/Python 用声明行正则 + 缩进/花括号配平（够画地图，不求完整语法）。
+> 对外仍是 `Tag`/`File`/`Index` 三个类型，`repomap` 与未来的 `edit` 不感知引擎——**换引擎只改这一个包**，与本节承诺的"可替换"一致，且依赖表少一项。
+
 ---
 
 ## 3. 包结构与职责
