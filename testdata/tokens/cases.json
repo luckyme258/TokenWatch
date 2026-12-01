@@ -1,0 +1,101 @@
+{
+  "encoding": "o200k_base",
+  "source": "tiktoken 0.14.0 生成（权威值，不由本项目自算）",
+  "cases": [
+    {
+      "name": "纯英文单词",
+      "text": "hello world",
+      "tokens": 2
+    },
+    {
+      "name": "Go 最小文件",
+      "text": "package main\n\nfunc main() {}\n",
+      "tokens": 7
+    },
+    {
+      "name": "中文注释",
+      "text": "// 计算总额：金额 = 单价 × 数量\n",
+      "tokens": 14
+    },
+    {
+      "name": "中英混排短句",
+      "text": "用户说：这个函数为什么报 nil？",
+      "tokens": 9
+    },
+    {
+      "name": "四空格缩进",
+      "text": "    indented with 4 spaces",
+      "tokens": 7
+    },
+    {
+      "name": "emoji",
+      "text": "emoji 🚀🔥 test",
+      "tokens": 5
+    },
+    {
+      "name": "SQL",
+      "text": "SELECT * FROM users WHERE id = 1;",
+      "tokens": 10
+    },
+    {
+      "name": "多空格串",
+      "text": "a  b   c",
+      "tokens": 5
+    },
+    {
+      "name": "纯 emoji",
+      "text": "😀😀😀",
+      "tokens": 3
+    },
+    {
+      "name": "模型名与数字",
+      "text": "DeepSeek-V4.1-Flash 单轮 0.0172 元",
+      "tokens": 16
+    },
+    {
+      "name": "纯空格",
+      "text": "    ",
+      "tokens": 1
+    },
+    {
+      "name": "连续换行",
+      "text": "\n\n\n\n",
+      "tokens": 1
+    },
+    {
+      "name": "CRLF 文本",
+      "text": "line one\r\nline two\r\n",
+      "tokens": 6
+    },
+    {
+      "name": "Markdown 表格",
+      "text": "| 模型 | 命中 | 未命中 |\n|---|---|---|\n| flash | 0.02 | 1 |\n",
+      "tokens": 30
+    },
+    {
+      "name": "Go 片段",
+      "text": "func Cost(t *Table, name string, tok Tokens) float64 {\n\trate, ok := t.Rate(name, CurrencyCNY, true)\n\tif !ok {\n\t\treturn 0\n\t}\n\treturn (float64(tok.Hit)*rate.Hit + float64(tok.Miss)*rate.Miss) / 1e6\n}\n",
+      "tokens": 71
+    },
+    {
+      "name": "长中文段落",
+      "text": "高峰时段是北京时间周一至周五的上午九点到十二点、下午两点到六点，其余时间按空闲价计费，空闲价恒为高峰价的一半。",
+      "tokens": 46
+    },
+    {
+      "name": "JSON 片段",
+      "text": "{\"currency\": \"CNY\", \"max_cost_per_day\": 1.0, \"peak_lock\": true}",
+      "tokens": 24
+    },
+    {
+      "name": "URL",
+      "text": "https://api-docs.deepseek.com/quick_start/pricing",
+      "tokens": 13
+    },
+    {
+      "name": "制表符",
+      "text": "a\tb\tc\td",
+      "tokens": 4
+    }
+  ]
+}
