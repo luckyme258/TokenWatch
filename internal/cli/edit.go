@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 // 不发请求、不花钱，换来的是"看到的就是将要写下去的"。
 
 // offerEdits 处理模型应答里的 SEARCH/REPLACE 块。没有块就什么都不做。
-func (s *Session) offerEdits(text string) {
+func (s *Session) offerEdits(ctx context.Context, text string) {
 	blocks, err := edit.Parse(text)
 	if err != nil {
 		fmt.Fprintf(s.errw, "✗ 编辑块不可用：%v（未写盘）\n", err)
@@ -62,7 +63,7 @@ func (s *Session) offerEdits(text string) {
 			return
 		}
 	}
-	s.applyBlocks(root, blocks)
+	s.applyBlocks(ctx, root, blocks)
 }
 
 func joinDiffs(res []edit.Result) string {
@@ -74,7 +75,7 @@ func joinDiffs(res []edit.Result) string {
 }
 
 // applyBlocks 落盘。写之前先拍快照，/undo 就靠它。
-func (s *Session) applyBlocks(root string, blocks []edit.Block) {
+func (s *Session) applyBlocks(ctx context.Context, root string, blocks []edit.Block) {
 	snap := make([]editSnapshot, 0, len(blocks))
 	seen := map[string]bool{}
 	for _, b := range blocks {
@@ -93,11 +94,19 @@ func (s *Session) applyBlocks(root string, blocks []edit.Block) {
 		return
 	}
 	s.undo = snap
+	changed := 0
 	for _, r := range res {
 		if r.Applied == 0 {
 			continue
 		}
+		changed++
 		fmt.Fprintf(s.out, "✓ %s 已改 %d 处（/undo 回退）\n", r.Path, r.Applied)
+	}
+
+	// 落盘后立刻跑一次探针：本地编译不花 token，却是唯一不花钱的"改坏了没有"。
+	// 没有探针（无 go.mod/tsconfig/pyproject）就什么都不说——别用噪音填满会话。
+	if changed > 0 && s.ensureProbe() != nil {
+		s.runProbe(ctx, false)
 	}
 }
 

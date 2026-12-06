@@ -663,7 +663,7 @@ DeepSeek 官方同时公布 CNY 与 USD 两套牌价，所以：
 
 > **S6 落地范围**：上表里 `/add /drop /ls /tokens /price /cost /unlock /model /clear /exit` 已实现；`/map /diff /undo /run /auto /architect` 依赖 S7/S8 的能力，`/lock on|off` 与 `/lock password` 需要写回 `config.toml`（要保留注释，单独做），一并排到 S6b。裸 `tw` 在交互终端进 REPL、非 TTY 打帮助——脚本里误起一个交互循环比看不到帮助糟糕得多。
 >
-> **S7/S8 之后（2026-12）**：`/map`（S7）、`/diff` `/undo` `/auto`（S8）已实现；仍欠 `/run` `/architect` 与 `/lock on|off` `/lock password`。`/diff` 只看"最近一次"，`/undo` 只回退"最近一次应用"（一层快照）。
+> **S7/S8 之后（2026-12）**：`/map`（S7）、`/diff` `/undo` `/auto`（S8）、`/run`（S6b，白名单命令 + 编译/类型探针）已实现；仍欠 `/architect` 与 `/lock on|off` `/lock password`。`/diff` 只看"最近一次"，`/undo` 只回退"最近一次应用"（一层快照）。
 
 ---
 

@@ -375,7 +375,7 @@ tw chat --model pro    # 起始模型（不改 config）
 tw chat --peak-override=<密码>
 ```
 
-已实现命令：`/add` `/drop` `/ls` `/tokens` `/map` `/price` `/cost` `/diff` `/undo` `/auto` `/unlock` `/model` `/clear` `/help` `/exit`。
+已实现命令：`/add` `/drop` `/ls` `/tokens` `/map` `/price` `/cost` `/diff` `/undo` `/auto` `/run` `/unlock` `/model` `/clear` `/help` `/exit`。
 
 ### 14.1 流程只有一条
 
@@ -396,7 +396,7 @@ tw chat --peak-override=<密码>
 
 ### 14.3 尚未实现（S6b）
 
-`/run` `/architect`（要执行命令与双模型编排）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
+`/architect`（双模型编排）、`/lock on|off` 与 `/lock password`（要写回 `config.toml`，属于配置写盘，单独做且要保留注释）。未知命令按编辑距离给相近建议，并指向 `/help`。
 
 ---
 
@@ -472,3 +472,44 @@ dry-run 下永远只预览：假 provider 的应答可以带块、diff 照常打
 ### 16.5 diff
 
 自写 unified diff（LCS，3 行上下文）。改动周边掐掉公共前后缀再算 LCS，表超过 4M 格就退化成"整段删 + 整段加"，输出仍是合法 unified diff，只是粒度粗——比为了细节把内存吃光强。
+
+---
+
+## 17. `/run` 与校验探针（S6b 起）
+
+```powershell
+/run                     # 跑探针：按项目类型选编译/类型检查
+/run go test ./internal/runner
+/run --fix               # 把上次探针的失败报告作为问题发给模型（会花钱）
+```
+
+### 17.1 探针：改完到底坏没坏
+
+`internal/runner` 按仓库信号选一条最便宜的校验：
+
+| 信号 | 探针 | 抓什么 |
+|---|---|---|
+| `go.mod` | `go build ./...` → `go vet ./...` | 符号、签名、类型、未使用变量 |
+| `tsconfig.json` | `npx --no-install tsc --noEmit` | 类型错、引用不存在 |
+| `package.json` 有 `typecheck`/`test` 脚本 | `npm run typecheck` / `npm test --silent` | 类型、测试 |
+| `pyproject.toml` / `setup.py` | `python -m compileall -q .` | 语法错 |
+
+一个都没有 → 探针返回 `nil`，`/run` 直接说"没有可自动校验的信号，建议逐轮人工确认"。**不假装能验**：假装比没有更危险。
+
+### 17.2 什么时候跑
+
+- **落盘成功后自动跑一次**（`applyBlocks` 末尾）：本地编译不花 token，是唯一零成本的"改坏了没有"；没有探针就闭嘴，不拿噪音填会话。
+- 探针失败**不自动发请求**：只打印第一行错误并提示 `/run --fix`。自动重试等于隐形自主循环，会绕开"你推一下它动一下"的定位。
+- `/run --fix` 必须显式敲，之后才走 `Submit`（锁 → 预检 → 记账），与普通对话同一条闸门。
+
+### 17.3 安全与输出
+
+- **不经过 shell**：命令按空白拆成 argv 直接 `exec`；首 token 必须是白名单（go/npm/pnpm/yarn/npx/node/tsc/python/python3/pytest/cargo/make/dotnet）；参数里出现 `; | & > < ` ` $ ( )` 一律拒绝——"白名单 + shell"等于没有白名单。
+- 超时 120s，输出截断到 8KB（头 1/3 + 尾 2/3）：编译错误的重点在尾部，头部只留"哪个包先崩"。
+- 退出码非 0 不算框架错误，是"校验没通过"的正常结果；只有启动失败才是 error。
+
+### 17.4 它怎么改变节奏
+
+探针通过 → 后续几轮可以放心 `/auto on`；探针不存在 → 自动退回逐轮确认。判断依据不是"这个项目有没有测试"的猜测，而是会话里第一次 `/run` 的实际结果。
+
+实测（本仓库，冷缓存）：`go build ./...` 19s + `go vet ./...` 23s，全部通过；`/run go vet ./internal/runner` 7s。

@@ -23,6 +23,7 @@ import (
 	"github.com/luckyme258/tokenwatch/internal/pricing"
 	"github.com/luckyme258/tokenwatch/internal/provider"
 	"github.com/luckyme258/tokenwatch/internal/repomap"
+	"github.com/luckyme258/tokenwatch/internal/runner"
 	"github.com/luckyme258/tokenwatch/internal/tokens"
 	"github.com/luckyme258/tokenwatch/internal/treesitter"
 )
@@ -85,6 +86,11 @@ type Session struct {
 	rd       *bufio.Reader  // REPL 与确认提示共用的读端（Scanner 会预读，不能各读各的）
 	lastDiff string         // 上一轮待应用/已应用的 diff，给 /diff 看
 	undo     []editSnapshot // 上一轮应用前的快照，给 /undo 用
+
+	// 校验探针：改完代码能不能自动判"坏没坏"，决定要不要坚持逐轮人工确认。
+	probe        *runner.Probe
+	probeChecked bool
+	probeResults []runner.Result
 }
 
 type editSnapshot struct {
@@ -375,7 +381,7 @@ func (s *Session) Submit(ctx context.Context, question string) {
 
 	// 应答里带块就进入编辑流程：解析 → 预览 diff → 确认 → 原子写 → 存快照。
 	// 这一步不花钱也不发请求，所以可以放在记账之后，账先记清楚再说改动。
-	s.offerEdits(resp.Content)
+	s.offerEdits(ctx, resp.Content)
 }
 
 // buildMap 惰性扫描仓库并渲染地图。

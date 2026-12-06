@@ -513,3 +513,68 @@ func TestPlainAnswerHasNoEditOutput(t *testing.T) {
 		t.Fatal("没有块时不该出现编辑流程")
 	}
 }
+
+func goRepo(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module t\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestRunProbeCatchesBrokenAndFixSendsReport(t *testing.T) {
+	h := newHarness(t, "2026-12-06 20:00", false, nil)
+	h.sess.root = goRepo(t, "package main\n\nfunc main() {\n\tx := \n}\n")
+
+	h.sess.command(context.Background(), "/run")
+	if !strings.Contains(h.out.String(), "✗ go build ./...") {
+		t.Fatalf("坏代码应判红：\n%s", h.out.String())
+	}
+	if len(h.sess.probeResults) == 0 {
+		t.Fatal("探针结果应被记住，供 /run --fix 用")
+	}
+
+	h.sess.command(context.Background(), "/run --fix")
+	if h.fp.calls != 1 {
+		t.Fatalf("--fix 应发一次请求，实际 %d", h.fp.calls)
+	}
+	msgs := h.fp.reqs[0].Messages
+	if !strings.Contains(msgs[len(msgs)-1].Content, "失败报告") {
+		t.Fatalf("--fix 应把报告作为问题发出去：\n%s", msgs[len(msgs)-1].Content)
+	}
+}
+
+func TestRunWithoutProbeSaysSo(t *testing.T) {
+	h := newHarness(t, "2026-12-06 20:00", false, nil)
+	h.sess.root = t.TempDir()
+	h.sess.command(context.Background(), "/run")
+	if !strings.Contains(h.out.String(), "没有可自动校验的信号") {
+		t.Fatalf("应说明本项目无自动校验：\n%s", h.out.String())
+	}
+}
+
+func TestRunRejectsWhitelist(t *testing.T) {
+	h := newHarness(t, "2026-12-06 20:00", false, nil)
+	h.sess.command(context.Background(), "/run rm -rf .")
+	if !strings.Contains(h.errw.String(), "白名单") {
+		t.Fatalf("应拒绝白名单外命令：\n%s", h.errw.String())
+	}
+}
+
+func TestProbeRunsAfterEdit(t *testing.T) {
+	h := newHarness(t, "2026-12-06 20:00", false, nil)
+	dir := goRepo(t, "package main\n\nfunc main() {}\n")
+	h.sess.root = dir
+	h.sess.auto = true
+	h.fp.text = "main.go\n<<<<<<< SEARCH\nfunc main() {}\n=======\nfunc main() { x := }\n>>>>>>> REPLACE\n"
+
+	h.sess.Submit(context.Background(), "改坏它")
+
+	if !strings.Contains(h.out.String(), "校验：✗") {
+		t.Fatalf("落盘后应自动跑探针并判红：\n%s", h.out.String())
+	}
+}
