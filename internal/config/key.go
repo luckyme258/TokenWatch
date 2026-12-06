@@ -103,11 +103,9 @@ func LoadKey() (string, error) {
 }
 
 // ResolveKey 按"环境变量 → 文件"取 key，并返回来源（给 tw key show 用）。
+// 环境变量名取自当前 provider，所以换 provider 时不会悄悄沿用上一家的 key。
 func ResolveKey(cfg Config) (key, source string, err error) {
-	envName := ""
-	if p, ok := cfg.Provider["deepseek"]; ok {
-		envName = p.EnvKey
-	}
+	envName := cfg.ActiveProvider().EnvKey
 	if envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			if k, cerr := CleanKey(v); cerr == nil {

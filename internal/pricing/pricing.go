@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-//go:embed deepseek.json holidays_cn.json
+//go:embed deepseek.json google.json holidays_cn.json
 var assets embed.FS
 
 // 牌价单位：每百万 token。
@@ -67,24 +67,41 @@ type Table struct {
 }
 
 var (
-	defaultOnce sync.Once
-	defaultTbl  *Table
+	tables   = map[string]*Table{}
+	tablesMu sync.Mutex
 )
 
-// Default 返回内嵌牌价表。数据损坏属于编译期问题，直接 panic 而不是让调用方到处判 err。
-func Default() *Table {
-	defaultOnce.Do(func() {
-		b, err := assets.ReadFile("deepseek.json")
-		if err != nil {
-			panic("pricing: 读取内嵌牌价失败: " + err.Error())
-		}
-		t, err := Parse(b)
-		if err != nil {
-			panic("pricing: 内嵌牌价损坏: " + err.Error())
-		}
-		defaultTbl = t
-	})
-	return defaultTbl
+// 内嵌牌价表所在的文件名（不含 .json）。
+var embedded = map[string]string{
+	"deepseek": "deepseek.json",
+	"google":   "google.json",
+}
+
+// Default 返回 DeepSeek 内嵌牌价表。数据损坏属于编译期问题，直接 panic 而不是让调用方到处判 err。
+func Default() *Table { return For("deepseek") }
+
+// For 按 provider 名返回内嵌牌价表。未知 provider 退回 DeepSeek 表，
+// 因为调用方已经在别处校验过 provider 名，这里不制造第二套错误路径。
+func For(provider string) *Table {
+	tablesMu.Lock()
+	defer tablesMu.Unlock()
+	if t, ok := tables[provider]; ok {
+		return t
+	}
+	file, ok := embedded[provider]
+	if !ok {
+		file = embedded["deepseek"]
+	}
+	b, err := assets.ReadFile(file)
+	if err != nil {
+		panic("pricing: 读取内嵌牌价失败: " + err.Error())
+	}
+	t, err := Parse(b)
+	if err != nil {
+		panic("pricing: 内嵌牌价损坏: " + file + ": " + err.Error())
+	}
+	tables[provider] = t
+	return t
 }
 
 // Parse 解析牌价表（测试与 override 用）。
@@ -99,11 +116,8 @@ func Parse(data []byte) (*Table, error) {
 
 	t.alias = make(map[string]string, len(t.Models))
 	for name, m := range t.Models {
-		if _, ok := m.Price[CurrencyCNY]; !ok {
-			return nil, fmt.Errorf("模型 %s 缺少 CNY 牌价", name)
-		}
-		if _, ok := m.Price[CurrencyUSD]; !ok {
-			return nil, fmt.Errorf("模型 %s 缺少 USD 牌价", name)
+		if len(m.Price) == 0 {
+			return nil, fmt.Errorf("模型 %s 没有任何币种的牌价", name)
 		}
 		for cur, tier := range m.Price {
 			if err := tier.Validate(); err != nil {
@@ -126,13 +140,19 @@ func Parse(data []byte) (*Table, error) {
 	return &t, nil
 }
 
-// Validate 校验同一模型的高峰 / 空闲两档，并守住"空闲价 = 高峰价一半"这条官方定义。
+// Validate 校验同一模型的高峰 / 空闲两档。
+//
+// 两档相同 = 平价表（Google 这类不分时段的厂商），不做"空闲价必须是高峰价一半"
+// 的官方定义校验；两档不同则必须满足该定义，否则就是录错价。
 func (t Tier) Validate() error {
 	if err := t.Peak.Validate(); err != nil {
 		return fmt.Errorf("高峰档: %w", err)
 	}
 	if err := t.Off.Validate(); err != nil {
 		return fmt.Errorf("空闲档: %w", err)
+	}
+	if t.Flat() {
+		return nil
 	}
 	half := func(off, peak float64) bool {
 		return math.Abs(off*2-peak) <= 1e-9*math.Max(1, math.Abs(peak))
@@ -142,6 +162,9 @@ func (t Tier) Validate() error {
 	}
 	return nil
 }
+
+// Flat 表示这档不分时段（峰谷同价）。
+func (t Tier) Flat() bool { return t.Peak == t.Off }
 
 // Validate 拒绝会让账单变负或变零的牌价。
 func (r Rate) Validate() error {
@@ -182,6 +205,20 @@ func (t *Table) Rate(name, currency string, peak bool) (Rate, bool) {
 		return tier.Peak, true
 	}
 	return tier.Off, true
+}
+
+// TimeVarying 表示这个模型的价格随时段变化。平价模型返回 false——
+// 高峰锁对它是纯粹的误伤：锁住也省不到一分钱，只是拦人。
+func (t *Table) TimeVarying(name, currency string) bool {
+	canon, ok := t.Resolve(name)
+	if !ok {
+		return false
+	}
+	tier, ok := t.Models[canon].Price[currency]
+	if !ok {
+		return false
+	}
+	return !tier.Flat()
 }
 
 // Age 返回牌价距离上次核对的时长。

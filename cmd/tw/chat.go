@@ -14,6 +14,7 @@ import (
 	"github.com/luckyme258/tokenwatch/internal/cli"
 	"github.com/luckyme258/tokenwatch/internal/config"
 	"github.com/luckyme258/tokenwatch/internal/ledger"
+	"github.com/luckyme258/tokenwatch/internal/llm"
 	"github.com/luckyme258/tokenwatch/internal/pricing"
 	"github.com/luckyme258/tokenwatch/internal/provider"
 	"github.com/luckyme258/tokenwatch/internal/provider/dryrun"
@@ -116,21 +117,45 @@ func newProvider(cfg config.Config, dry bool, enc *tokens.O200K) (provider.Provi
 	if dry {
 		return dryrun.New(enc), "dry-run（假 provider，不联网）", nil
 	}
+	p := cfg.ActiveProvider()
+	if p.Dialect == "google" && !cfg.AllowFreeTier {
+		return nil, "", fmt.Errorf("provider %s 默认拒绝：AI Studio 免费层会把输入用于改进产品，代码等于外流。\n"+
+			"确认这把你已开通付费（或接受该条款）后，在配置里写 allow_free_tier = true", cfg.Active)
+	}
 	key, src, err := config.ResolveKey(cfg)
 	if err != nil {
-		env := cfg.Provider["deepseek"].EnvKey
-		return nil, "", fmt.Errorf("未配置 API Key：先 tw key set，或设 %s；想先看流程可以 tw chat --dry-run", env)
+		return nil, "", fmt.Errorf("未配置 API Key：先 tw key set，或设 %s；想先看流程可以 tw chat --dry-run", p.EnvKey)
 	}
-	ds := cfg.Provider["deepseek"]
 	c, err := openai.New(openai.Config{
-		BaseURL:      ds.BaseURL,
+		BaseURL:      p.BaseURL,
 		APIKey:       key,
-		ProviderName: "deepseek",
+		ProviderName: cfg.Active,
+		Dialect:      p.Dialect,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("构造 provider: %w", err)
 	}
-	return c, src, nil
+	// 内部模型名是账本与牌价的主键，线上名字只在这一层翻译。
+	return alias{c: c, cfg: cfg}, src, nil
+}
+
+// alias 把内部模型名（deepseek-flash 等）翻成线上模型名再发。
+// 放在 provider 外面而不是 client 里面：client 只认识"一条请求"，翻译是配置层的事。
+type alias struct {
+	c   provider.Provider
+	cfg config.Config
+}
+
+func (a alias) Name() string { return a.c.Name() }
+
+func (a alias) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
+	req.Model = a.cfg.WireModel(req.Model)
+	return a.c.Chat(ctx, req)
+}
+
+func (a alias) Stream(ctx context.Context, req llm.Request, onDelta func(llm.Delta)) (llm.Response, error) {
+	req.Model = a.cfg.WireModel(req.Model)
+	return a.c.Stream(ctx, req, onDelta)
 }
 
 // shortSessionID 给这次进程一个短标识，把同一会话的账本行串起来。

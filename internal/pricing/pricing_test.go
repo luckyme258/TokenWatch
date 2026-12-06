@@ -173,3 +173,39 @@ func TestMoney(t *testing.T) {
 		}
 	}
 }
+
+// TestFlatTableHasNoPeak 平价表（Google）必须满足三条：
+// 峰谷同价、TimeVarying 为 false、按 USD 计出的钱不为零。
+func TestFlatTableHasNoPeak(t *testing.T) {
+	tbl := For("google")
+	if tbl.Names() == nil || len(tbl.Names()) == 0 {
+		t.Fatal("Google 牌价表为空")
+	}
+	if tbl.TimeVarying("gemini-3-flash-preview", CurrencyUSD) {
+		t.Fatal("Google 无峰谷，TimeVarying 必须为 false")
+	}
+	peak, ok1 := tbl.Rate("gemini-3-flash-preview", CurrencyUSD, true)
+	off, ok2 := tbl.Rate("gemini-3-flash-preview", CurrencyUSD, false)
+	if !ok1 || !ok2 || peak != off {
+		t.Fatalf("峰谷必定同价: peak=%+v off=%+v", peak, off)
+	}
+
+	est, err := Cost(tbl, HolidaysDefault(), "gemini-flash", CurrencyUSD, Tokens{Miss: 10000, Out: 600}, time.Now())
+	if err != nil {
+		t.Fatalf("计价: %v", err)
+	}
+	if est.Cost <= 0 {
+		t.Fatalf("成本应大于 0，当前 %v", est.Cost)
+	}
+	if est.Money()[:1] != "$" {
+		t.Fatalf("Google 账必须是美元: %s", est.Money())
+	}
+}
+
+// TestDeepSeekStillHasPeak 确保放宽平价校验后，DeepSeek 的峰谷差异没被一起放掉。
+func TestDeepSeekStillHasPeak(t *testing.T) {
+	tbl := Default()
+	if !tbl.TimeVarying("deepseek-flash", CurrencyCNY) {
+		t.Fatal("DeepSeek 是峰谷定价，TimeVarying 必须为 true")
+	}
+}

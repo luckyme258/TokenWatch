@@ -198,6 +198,7 @@ API Key 只从环境变量读，**不写进 config**（config 会被提交或同
 | S6 | `cli` REPL + `tw chat` + dry-run 假 provider | `go test ./internal/cli` + `tw chat --dry-run` | 锁/拒发时**零请求**（测试断言 provider 调用数）；解锁后账本 `Override=true`；dry-run 全链跑通且账本写 `*.dryrun.jsonl` |
 | S7 | `treesitter` + `repomap` + `/map` | `go test ./internal/repomap ./internal/treesitter ./internal/cli` | `repo_small` golden 逐字通过；地图进 system 尾部；`DropMap` 档 payload 里真的没有地图 |
 | S8 | `edit` + `/diff` `/undo` `/auto` | `go test ./internal/edit ./internal/cli` | `testdata/edit/*` 全绿；歧义/未命中一个字节都不写；CRLF/BOM 原样保住；`--auto` 落盘后 `/undo` 能恢复 |
+| S9 | provider 方言 + Google 通道 + 平价牌价 | `go test ./internal/pricing ./internal/config ./internal/budget`；`go test -tags live -run TestGemini ./internal/provider/openai` | google 方言不发 `thinking`；`out = total − prompt`（思考 token 不漏）；平价表 `TimeVarying=false` 且高峰锁不误锁；DeepSeek 行为不变（详见 `docs/GOOGLE.md`） |
 
 **S1 提前**：`pricing` 全是纯函数，不依赖网络，能最早拿到确定性反馈；也避免"先连真 API 再回头补计价"的返工。
 

@@ -1,0 +1,30 @@
+{
+  "source": "https://ai.google.dev/gemini-api/docs/pricing",
+  "verified_at": "2026-12-06",
+  "unit": "USD per 1M tokens",
+  "note": "Google 无峰谷时段，peak 与 off 写同一组数：本表按\"平价\"处理，高峰锁对平价模型自动失效。思考 token 按输出价计费，兼容层不报，由 provider 侧按 total-prompt 修正。",
+  "models": {
+    "gemini-3-flash-preview": {
+      "aliases": ["gemini-flash", "gemini-3-flash", "deepseek-flash", "deepseek-v4-pro"],
+      "context": 1000000,
+      "max_output": 65536,
+      "price": {
+        "USD": {
+          "peak": { "hit": 0.05, "miss": 0.5, "out": 3.0 },
+          "off": { "hit": 0.05, "miss": 0.5, "out": 3.0 }
+        }
+      }
+    },
+    "gemini-3.5-flash-lite": {
+      "aliases": ["gemini-flash-lite"],
+      "context": 1000000,
+      "max_output": 65536,
+      "price": {
+        "USD": {
+          "peak": { "hit": 0.03, "miss": 0.3, "out": 2.5 },
+          "off": { "hit": 0.03, "miss": 0.3, "out": 2.5 }
+        }
+      }
+    }
+  }
+}

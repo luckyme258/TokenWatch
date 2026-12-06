@@ -287,12 +287,18 @@ func (s *Session) cmdPrice() {
 	now := s.now()
 	w := pricing.At(now, s.hol)
 	fmt.Fprintf(s.out, "时刻  %s（北京时间）\n", w.Now.Format("2006-01-02 15:04"))
-	if w.Peak {
+	// 平价 provider 没有峰谷，别把 DeepSeek 的时段概念套到它头上。
+	flat := !s.tbl.TimeVarying(s.model, s.cfg.ActiveCurrency())
+	if flat {
+		fmt.Fprintf(s.out, "时段  平价（%s 不分峰谷，高峰锁不生效）\n", s.cfg.Active)
+	} else if w.Peak {
 		fmt.Fprintf(s.out, "时段  高峰 · %s后转空闲（%s）\n", humanShort(w.Next.Sub(w.Now)), w.Next.Format("15:04"))
 	} else {
 		fmt.Fprintf(s.out, "时段  空闲 · %s后转高峰（%s）\n", humanShort(w.Next.Sub(w.Now)), w.Next.Format("01-02 15:04"))
 	}
 	switch {
+	case flat:
+		fmt.Fprintln(s.out, "锁定  不适用（平价，锁住也省不到钱）")
 	case !s.cfg.PeakLock:
 		fmt.Fprintln(s.out, "锁定  未启用（peak_lock=false，只提示差价）")
 	case w.Peak && s.guard.Lock().Active(now):
@@ -306,9 +312,12 @@ func (s *Session) cmdPrice() {
 	if w.Peak {
 		prefixed = "高峰"
 	}
-	fmt.Fprintf(s.out, "费率（%s，%s档，每百万 token）\n", s.cfg.Currency, prefixed)
+	if flat {
+		prefixed = "平价"
+	}
+	fmt.Fprintf(s.out, "费率（%s，%s档，每百万 token）\n", s.cfg.ActiveCurrency(), prefixed)
 	for _, name := range s.tbl.Names() {
-		rate, ok := s.tbl.Rate(name, s.cfg.Currency, w.Peak)
+		rate, ok := s.tbl.Rate(name, s.cfg.ActiveCurrency(), w.Peak)
 		if !ok {
 			continue
 		}
@@ -335,7 +344,7 @@ func (s *Session) cmdCost(args []string) {
 	if !all {
 		since = dayStart(s.now())
 	}
-	agg, err := s.guard.Ledger().Sum(since, s.cfg.Currency)
+	agg, err := s.guard.Ledger().Sum(since, s.cfg.ActiveCurrency())
 	if err != nil {
 		fmt.Fprintf(s.errw, "✗ 读账本失败：%v\n", err)
 		return
@@ -415,9 +424,9 @@ func (s *Session) SetModel(v string) error {
 // printLocked 打一行锁提示 + 一行出路（DESIGN §8.5.2）。不刷屏。
 func (s *Session) printLocked(now time.Time, d budget.Decision) {
 	w := s.guard.Window()
-	rate, _ := s.tbl.Rate(s.model, s.cfg.Currency, true)
-	fmt.Fprintf(s.out, "⏸ 高峰时段（输出 %g 元/M）｜空闲还有 %s｜本轮估 %s → %s\n",
-		rate.Out, humanShort(w.Next.Sub(now)), s.money(d.Cost), s.money(d.Cost/2))
+	rate, _ := s.tbl.Rate(s.model, s.cfg.ActiveCurrency(), true)
+	fmt.Fprintf(s.out, "⏸ 高峰时段（输出 %s/M）｜空闲还有 %s｜本轮估 %s → %s\n",
+		pricing.Money(s.cfg.ActiveCurrency(), rate.Out), humanShort(w.Next.Sub(now)), s.money(d.Cost), s.money(d.Cost/2))
 	if s.guard.Lock().Blocked() {
 		fmt.Fprintf(s.out, "   解锁次数已用尽，只能等 %s 空闲价自动恢复\n\n", w.Next.In(pricing.Beijing).Format("15:04"))
 		return
@@ -427,17 +436,22 @@ func (s *Session) printLocked(now time.Time, d budget.Decision) {
 }
 
 func (s *Session) summaryLine(rec ledger.Record, usage llm.Usage, pe pricing.Estimate) string {
+	model := strings.TrimPrefix(rec.Model, "deepseek-")
+	// 平价 provider（峰谷同价）不写"空闲/高峰"：那两档对它没有区别，写了是误导。
+	if !s.tbl.TimeVarying(rec.Model, s.cfg.ActiveCurrency()) {
+		return fmt.Sprintf("本轮 %s（%s）· 输入 %d（命中 %d）· 输出 %d",
+			s.money(pe.Cost), model, usage.Prompt, usage.CacheHit, usage.Completion)
+	}
 	peak := "空闲"
 	if rec.Peak {
 		peak = "高峰"
 	}
-	model := strings.TrimPrefix(rec.Model, "deepseek-")
 	return fmt.Sprintf("本轮 %s（%s %s）· 输入 %d（命中 %d）· 输出 %d",
 		s.money(pe.Cost), model, peak, usage.Prompt, usage.CacheHit, usage.Completion)
 }
 
 func (s *Session) todayLine() string {
-	agg, err := s.guard.Ledger().Sum(dayStart(s.now()), s.cfg.Currency)
+	agg, err := s.guard.Ledger().Sum(dayStart(s.now()), s.cfg.ActiveCurrency())
 	if err != nil {
 		return "今日账本读取失败"
 	}
@@ -448,7 +462,7 @@ func (s *Session) todayLine() string {
 	return fmt.Sprintf("%s / %s（%d%%）", s.money(agg.Cost), s.money(s.cfg.MaxCostPerDay), pct)
 }
 
-func (s *Session) money(v float64) string { return pricing.Money(s.cfg.Currency, v) }
+func (s *Session) money(v float64) string { return pricing.Money(s.cfg.ActiveCurrency(), v) }
 
 func maskPassword(cfg config.Config) string {
 	if cfg.UsingDefaultPassword() {
@@ -528,3 +542,4 @@ func humanShort(d time.Duration) string {
 	}
 	return fmt.Sprintf("%d 天 %d 小时", int(d.Hours())/24, int(d.Hours())%24)
 }
+

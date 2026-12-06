@@ -2,7 +2,9 @@
 
 以 **API 账单控制** 为核心的 AI 编码助手，纯 Go 实现、无 CGo。
 
-当前状态：**S8 + `/run` 完成**（S4 真连冒烟已写好、尚未执行）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost` / `tw key`、录入 API Key；`pricing`（牌价与峰谷）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）、`treesitter` + `repomap`（仓库地图，`/map` 预览）、`edit`（SEARCH/REPLACE 落盘 + `/diff` `/undo` `/auto`）、`runner`（白名单命令与编译/类型探针，`/run`）已落地并有测试。
+当前状态：**S9 完成**（S0–S8 + `/run` + Google 通道）。已能编译、跑 `tw`（REPL）/ `tw chat --dry-run` / `tw price` / `tw cost` / `tw key`、录入 API Key；`pricing`（牌价、峰谷与平价表）、`tokens`（纯 Go BPE 计数）、`provider/openai`（Chat + SSE + usage 归一 + 方言开关）、`ledger`（本地账单）、`budget`（预算闸门 + 五级降级 + 高峰锁）、`cli`（REPL 与 dry-run 假 provider）、`treesitter` + `repomap`（仓库地图，`/map` 预览）、`edit`（SEARCH/REPLACE 落盘 + `/diff` `/undo` `/auto`）、`runner`（白名单命令与编译/类型探针，`/run`）已落地并有测试。
+
+已实测打通 Google Gemini（OpenAI 兼容端点）。接它不是一个 base_url 的事：`thinking` 字段会被硬拒、思考 token 不进 `completion_tokens`（少算 20～30 倍）、模型名要映射——细节与实测数据见 [docs/GOOGLE.md](docs/GOOGLE.md)。DeepSeek 仍是主力，Google 定位为难任务的备用通道（贵约 5 倍）。
 
 ## 三条设计主线
 
@@ -98,3 +100,15 @@ env_key  = "DEEPSEEK_API_KEY"
 ## 数据来源
 
 DeepSeek 牌价、时段规则、模型名、错误码取自 DeepSeek 官方文档；后续多 provider 会复用 LiteLLM 的 `model_prices_and_context_window.json` 与 models.dev 的公开数据。详见 `docs/DESIGN.md` §8.4、§15。
+
+## 换 provider（Google Gemini）
+
+默认走 DeepSeek。要临时改用 Google：
+
+```toml
+provider_name = "google"
+allow_free_tier = true    # AI Studio 免费层会用你的输入改进产品，默认拒绝
+```
+
+`[provider.google]` 的 base_url / 方言 / 美元计价 / 模型映射都在默认配置里写好了，
+切回来只改 `provider_name` 一行。详见 [docs/GOOGLE.md](docs/GOOGLE.md)。

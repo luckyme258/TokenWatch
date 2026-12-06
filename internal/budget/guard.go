@@ -117,7 +117,7 @@ func New(o Options) *Guard {
 		tty:      o.TTY,
 	}
 	if g.tbl == nil {
-		g.tbl = pricing.Default()
+		g.tbl = pricing.For(g.cfg.Active)
 	}
 	if g.holidays == nil {
 		g.holidays = pricing.HolidaysDefault()
@@ -154,15 +154,20 @@ func (g *Guard) Preflight(est Estimate) (Decision, error) {
 	now := g.now()
 	w := pricing.At(now, g.holidays)
 
-	agg, err := g.led.Sum(dayStart(now), g.cfg.Currency)
+	agg, err := g.led.Sum(dayStart(now), g.currency())
 	if err != nil {
 		return Decision{}, err
 	}
 
-	d := Decision{Currency: g.cfg.Currency, Peak: w.Peak, DayCost: agg.Cost, Assumed: w.Assumed}
+	d := Decision{Currency: g.currency(), Peak: w.Peak, DayCost: agg.Cost, Assumed: w.Assumed}
 
 	// 锁在最前面：锁住时不算降级方案，避免"降级后就能发"的误导。
-	if w.Peak && g.cfg.PeakLock && !g.lock.Active(now) {
+	// 平价模型（峰谷同价）跳过锁：锁它不是省钱，是白拦人。
+	model := est.Model
+	if model == "" {
+		model = g.cfg.Model.Edit
+	}
+	if w.Peak && g.cfg.PeakLock && g.tbl.TimeVarying(model, g.currency()) && !g.lock.Active(now) {
 		d.Locked = true
 		d.Level = LevelLocked
 		if pe, cerr := g.cost(est, now); cerr == nil {
@@ -233,7 +238,7 @@ func (g *Guard) ForceUnlock(password string) (UnlockResult, pricing.Window) {
 // Commit 记一笔账。这是"发完请求之后"的唯一写入口。
 func (g *Guard) Commit(r ledger.Record) error {
 	if r.Currency == "" {
-		r.Currency = g.cfg.Currency
+		r.Currency = g.currency()
 	}
 	if r.TS.IsZero() {
 		r.TS = g.now()
@@ -243,7 +248,7 @@ func (g *Guard) Commit(r ledger.Record) error {
 
 // cost 估算一轮费用。预检阶段一律按"输入全未命中"算：宁可高估，也不让账单在事后超限。
 func (g *Guard) cost(est Estimate, now time.Time) (pricing.Estimate, error) {
-	return pricing.Cost(g.tbl, g.holidays, est.Model, g.cfg.Currency, pricing.Tokens{
+	return pricing.Cost(g.tbl, g.holidays, est.Model, g.currency(), pricing.Tokens{
 		Miss: est.Prompt,
 		Out:  est.Output,
 	}, now)
@@ -318,7 +323,10 @@ func dayStart(t time.Time) time.Time {
 	return time.Date(bj.Year(), bj.Month(), bj.Day(), 0, 0, 0, 0, pricing.Beijing)
 }
 
-func (g *Guard) money(v float64) string { return pricing.Money(g.cfg.Currency, v) }
+// currency 是当前生效的计价币种（按 provider 决定，不做汇率折算）。
+func (g *Guard) currency() string { return g.cfg.ActiveCurrency() }
+
+func (g *Guard) money(v float64) string { return pricing.Money(g.currency(), v) }
 
 func ratio(v, max float64) float64 {
 	if max <= 0 {

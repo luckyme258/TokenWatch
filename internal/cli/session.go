@@ -144,7 +144,7 @@ func New(o Options) (*Session, error) {
 		session: o.Session,
 		model:   o.Config.Model.Edit,
 		files:   map[string]string{},
-		tbl:     pricing.Default(),
+		tbl:     pricing.For(o.Config.Active),
 		hol:     pricing.HolidaysDefault(),
 	}
 	if s.now == nil {
@@ -337,7 +337,7 @@ func (s *Session) Submit(ctx context.Context, question string) {
 		usage.Reasoning = reasoning
 	}
 
-	cost, cerr := pricing.Cost(s.tbl, s.hol, model, s.cfg.Currency,
+	cost, cerr := pricing.Cost(s.tbl, s.hol, model, s.cfg.ActiveCurrency(),
 		pricing.Tokens{Hit: usage.CacheHit, Miss: usage.CacheMiss, Out: usage.Completion}, now)
 	if cerr != nil {
 		// 计价失败不记账：账本里出现一条 0 元的真请求，会让后端所有统计失真。
@@ -361,11 +361,11 @@ func (s *Session) Submit(ctx context.Context, question string) {
 		Reasoning:  usage.Reasoning,
 		Source:     ledger.SourceOf(resp.UsageSource),
 		Peak:       d.Peak,
-		Currency:   s.cfg.Currency,
+		Currency:   s.cfg.ActiveCurrency(),
 		Cost:       cost.Cost,
 		Override:   d.Peak && s.guard.Lock().Active(now),
 		Assumed:    cost.Assumed,
-		Note:       s.note(resp.UsageSource, d.Level),
+		Note:       s.note(resp.UsageSource, d.Level, usage.Reasoning),
 	}
 	if err := s.guard.Commit(rec); err != nil {
 		fmt.Fprintf(s.errw, "✗ 记账失败：%v（这轮钱已经花了，账本却没记上，请检查磁盘）\n", err)
@@ -425,7 +425,7 @@ func (s *Session) MapInfo() (text string, tokens, nodes int, note string) {
 }
 
 // note 把"这轮有什么不对"写进账本，事后能看出来。
-func (s *Session) note(src llm.UsageSource, lv budget.Level) string {
+func (s *Session) note(src llm.UsageSource, lv budget.Level, reasoning int) string {
 	var parts []string
 	if s.dryRun {
 		parts = append(parts, "dry-run 假请求，未连网络")
@@ -433,8 +433,12 @@ func (s *Session) note(src llm.UsageSource, lv budget.Level) string {
 	if src != llm.UsageReported {
 		parts = append(parts, "usage 来自本地估算")
 	}
+	if s.cfg.ActiveProvider().Dialect == "google" && reasoning > 0 {
+		parts = append(parts, "输出含思考 token（按 total-prompt 修正）")
+	}
 	if lv != budget.LevelNone {
 		parts = append(parts, "降级 "+lv.String())
 	}
 	return strings.Join(parts, "；")
 }
+

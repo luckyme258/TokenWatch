@@ -30,10 +30,21 @@ type Model struct {
 type Provider struct {
 	BaseURL string `toml:"base_url"`
 	EnvKey  string `toml:"env_key"`
+	// Dialect 是协议方言：deepseek（显式 thinking）/ google（不发 thinking）。
+	// 留空即 deepseek。
+	Dialect string `toml:"dialect"`
+	// Currency 是这个 provider 的计价币种；留空则用顶层 currency。
+	// 不填汇率、不做折算：一家一个币种，账本分开记。
+	Currency string `toml:"currency"`
+	// Models 是"内部模型名 → 线上模型名"。内部名（deepseek-flash 等）是账本与
+	// 牌价的主键，不能随厂商改；换厂商只换这一层映射。
+	Models map[string]string `toml:"models"`
 }
 
 // Config 是全部运行时配置。
 type Config struct {
+	// Active 是当前使用的 provider 名，默认 "deepseek"。
+	Active           string              `toml:"provider_name"`
 	Currency         string              `toml:"currency"`
 	MaxCostPerDay    float64             `toml:"max_cost_per_day"`
 	MaxTokensPerTurn int                 `toml:"max_tokens_per_turn"`
@@ -42,6 +53,7 @@ type Config struct {
 	MapTokens        int                 `toml:"map_tokens"`
 	PeakLock         bool                `toml:"peak_lock"`
 	OverridePassword string              `toml:"override_password"`
+	AllowFreeTier    bool                `toml:"allow_free_tier"`
 	Model            Model               `toml:"model"`
 	Provider         map[string]Provider `toml:"provider"`
 
@@ -52,6 +64,7 @@ type Config struct {
 // Default 返回完整的默认配置（对应 DESIGN.md §8.2）。
 func Default() Config {
 	return Config{
+		Active:           "deepseek",
 		Currency:         CurrencyCNY,
 		MaxCostPerDay:    1.00,
 		MaxTokensPerTurn: 16000,
@@ -68,6 +81,17 @@ func Default() Config {
 			"deepseek": {
 				BaseURL: "https://api.deepseek.com",
 				EnvKey:  "DEEPSEEK_API_KEY",
+				Dialect: "deepseek",
+			},
+			"google": {
+				BaseURL:  "https://generativelanguage.googleapis.com/v1beta/openai",
+				EnvKey:   "GEMINI_API_KEY",
+				Dialect:  "google",
+				Currency: CurrencyUSD,
+				Models: map[string]string{
+					"deepseek-flash":  "gemini-3-flash-preview",
+					"deepseek-v4-pro": "gemini-3-flash-preview",
+				},
 			},
 		},
 	}
@@ -111,6 +135,10 @@ func Load() (Config, error) {
 
 // normalize 做无损整形：大小写、空白、空串回退默认。
 func (c *Config) normalize() {
+	c.Active = strings.ToLower(strings.TrimSpace(c.Active))
+	if c.Active == "" {
+		c.Active = "deepseek"
+	}
 	c.Currency = strings.ToUpper(strings.TrimSpace(c.Currency))
 	if c.Currency == "" {
 		c.Currency = CurrencyCNY
@@ -126,8 +154,37 @@ func (c *Config) normalize() {
 	for name, p := range c.Provider {
 		p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 		p.EnvKey = strings.TrimSpace(p.EnvKey)
+		p.Dialect = strings.ToLower(strings.TrimSpace(p.Dialect))
+		if p.Dialect == "" {
+			p.Dialect = "deepseek"
+		}
+		p.Currency = strings.ToUpper(strings.TrimSpace(p.Currency))
 		c.Provider[name] = p
 	}
+}
+
+// Active 返回当前 provider 的配置，调用前 Validate 已保证它存在。
+func (c Config) ActiveProvider() Provider { return c.Provider[c.Active] }
+
+// ActiveCurrency 返回当前 provider 的计价币种：provider 自己声明优先，
+// 没声明才落到顶层 currency。不做汇率折算。
+func (c Config) ActiveCurrency() string {
+	if p, ok := c.Provider[c.Active]; ok && p.Currency != "" {
+		return p.Currency
+	}
+	return c.Currency
+}
+
+// WireModel 把内部模型名翻成线上模型名；没有映射就原样发（DeepSeek 用不到映射）。
+func (c Config) WireModel(internal string) string {
+	p, ok := c.Provider[c.Active]
+	if !ok || p.Models == nil {
+		return internal
+	}
+	if m, ok := p.Models[internal]; ok && m != "" {
+		return m
+	}
+	return internal
 }
 
 // Validate 拒绝会算错账的配置，而不是带着错的数继续跑。
@@ -158,15 +215,26 @@ func (c Config) Validate() error {
 	if c.Model.Edit == "" || c.Model.Plan == "" {
 		return errors.New("model.edit / model.plan 不能为空")
 	}
-	ds, ok := c.Provider["deepseek"]
+	p, ok := c.Provider[c.Active]
 	if !ok {
-		return errors.New("缺少 [provider.deepseek] 配置")
+		return fmt.Errorf("provider_name = %q，但没有对应的 [provider.%s] 配置", c.Active, c.Active)
 	}
-	if ds.BaseURL == "" {
-		return errors.New("provider.deepseek.base_url 不能为空")
+	if p.BaseURL == "" {
+		return fmt.Errorf("provider.%s.base_url 不能为空", c.Active)
 	}
-	if ds.EnvKey == "" {
-		return errors.New("provider.deepseek.env_key 不能为空")
+	if p.EnvKey == "" {
+		return fmt.Errorf("provider.%s.env_key 不能为空", c.Active)
+	}
+	switch p.Dialect {
+	case "deepseek", "google":
+	default:
+		return fmt.Errorf("provider.%s.dialect 只支持 deepseek/google，当前为 %q", c.Active, p.Dialect)
+	}
+	if p.Currency != "" && p.Currency != CurrencyCNY && p.Currency != CurrencyUSD {
+		return fmt.Errorf("provider.%s.currency 只支持 %s/%s，当前为 %q", c.Active, CurrencyCNY, CurrencyUSD, p.Currency)
+	}
+	if p.Dialect == "google" && p.Currency != CurrencyUSD {
+		return fmt.Errorf("provider.%s 必须用 USD 计价（Google 只出美金牌价），当前 currency = %q", c.Active, p.Currency)
 	}
 	return nil
 }

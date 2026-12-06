@@ -93,7 +93,7 @@ func cmdPrice() error {
 		return err
 	}
 
-	tbl := pricing.Default()
+	tbl := pricing.For(cfg.Active)
 	holidays := pricing.HolidaysDefault()
 	now := time.Now()
 	w := pricing.At(now, holidays)
@@ -101,20 +101,27 @@ func cmdPrice() error {
 	fmt.Printf("tw %s\n\n", version)
 	fmt.Printf("时刻  %s（%s，北京时间）\n", w.Now.Format("2006-01-02 15:04"), weekCN(w.Now))
 
-	if w.Peak {
+	flat := !tbl.TimeVarying(cfg.Model.Edit, cfg.ActiveCurrency())
+	switch {
+	case flat:
+		fmt.Printf("时段  平价 · %s 不分峰谷，同一轮请求任何时刻同价\n", cfg.Active)
+	case w.Peak:
 		fmt.Printf("时段  高峰 · %s后转空闲 %s（%s）\n",
 			humanDur(w.Next.Sub(w.Now)), w.Next.Format("15:04"), reasonText(w.Reason))
 		fmt.Printf("差价  同一轮请求高峰价是空闲的 2 倍，等 %s再跑就省一半\n",
 			humanDur(w.Next.Sub(w.Now)))
-	} else {
+	default:
 		fmt.Printf("时段  空闲 · %s后转%s %s（%s）\n",
 			humanDur(w.Next.Sub(w.Now)), peakLabel(w.NextPeak),
 			w.Next.Format("01-02 15:04"), reasonText(w.Reason))
 	}
 
-	fmt.Printf("模型  编辑 %s / 规划 %s\n", cfg.Model.Edit, cfg.Model.Plan)
+	fmt.Printf("模型  编辑 %s / 规划 %s（线上名 %s / %s）\n", cfg.Model.Edit, cfg.Model.Plan,
+		cfg.WireModel(cfg.Model.Edit), cfg.WireModel(cfg.Model.Plan))
 
 	switch {
+	case flat:
+		fmt.Println("锁定  不适用（平价，锁住也省不到钱）")
 	case !cfg.PeakLock:
 		fmt.Println("锁定  未启用（peak_lock = false，仅提示差价）")
 	case w.Peak:
@@ -123,9 +130,9 @@ func cmdPrice() error {
 		fmt.Println("锁定  未锁（当前非高峰，进入高峰后自动锁住）")
 	}
 
-	fmt.Printf("\n费率（%s，每百万 token，%s档）\n", cfg.Currency, peakLabel(w.Peak))
+	fmt.Printf("\n费率（%s，每百万 token，%s档）\n", cfg.ActiveCurrency(), tierLabel(flat, w.Peak))
 	for _, name := range tbl.Names() {
-		rate, ok := tbl.Rate(name, cfg.Currency, w.Peak)
+		rate, ok := tbl.Rate(name, cfg.ActiveCurrency(), w.Peak)
 		if !ok {
 			continue
 		}
@@ -188,7 +195,7 @@ func cmdCost(args []string) error {
 		scope = "今天（" + since.Format("01-02 15:04") + " 起，北京时间）"
 	}
 
-	agg, err := led.Sum(since, cfg.Currency)
+	agg, err := led.Sum(since, cfg.ActiveCurrency())
 	if err != nil {
 		return err
 	}
@@ -204,10 +211,10 @@ func cmdCost(args []string) error {
 	}
 
 	fmt.Printf("tw 账单 · %s\n\n", scope)
-	fmt.Printf("花费  %s", pricing.Money(cfg.Currency, agg.Cost))
+	fmt.Printf("花费  %s", pricing.Money(cfg.ActiveCurrency(), agg.Cost))
 	if !all {
-		fmt.Printf(" / %s（%d%%）· 剩 %s", pricing.Money(cfg.Currency, limit), pct,
-			pricing.Money(cfg.Currency, remain))
+		fmt.Printf(" / %s（%d%%）· 剩 %s", pricing.Money(cfg.ActiveCurrency(), limit), pct,
+			pricing.Money(cfg.ActiveCurrency(), remain))
 	}
 	fmt.Println()
 	fmt.Printf("轮次  %d 轮", agg.Turns)
@@ -218,10 +225,10 @@ func cmdCost(args []string) error {
 	fmt.Printf("token 输入 %d · 输出 %d\n", agg.Prompt, agg.Completion)
 
 	if agg.PeakCost > 0 || agg.OverrideCost > 0 {
-		fmt.Printf("构成  高峰 %s", pricing.Money(cfg.Currency, agg.PeakCost))
+		fmt.Printf("构成  高峰 %s", pricing.Money(cfg.ActiveCurrency(), agg.PeakCost))
 		if agg.OverrideCost > 0 {
 			fmt.Printf(" · 解锁硬上 %s（这些本可以等空闲省一半）",
-				pricing.Money(cfg.Currency, agg.OverrideCost))
+				pricing.Money(cfg.ActiveCurrency(), agg.OverrideCost))
 		}
 		fmt.Println()
 	}
@@ -229,8 +236,8 @@ func cmdCost(args []string) error {
 	// 按当前时段价估"还能跑几轮"：典型一轮 14.8k 输入 + 600 输出，全未命中（保守）。
 	// 只在看当天时有意义——"全部历史"没有额度剩余可言。
 	if !all && remain > 0 {
-		pe, cerr := pricing.Cost(pricing.Default(), pricing.HolidaysDefault(), cfg.Model.Edit,
-			cfg.Currency, pricing.Tokens{Miss: 14800, Out: 600}, now)
+		pe, cerr := pricing.Cost(pricing.For(cfg.Active), pricing.HolidaysDefault(), cfg.Model.Edit,
+			cfg.ActiveCurrency(), pricing.Tokens{Miss: 14800, Out: 600}, now)
 		if cerr == nil && pe.Cost > 0 {
 			fmt.Printf("参考  按当前价，余下额度约还能跑 %d 轮（每轮 14.8k 输入 + 600 输出，全未命中）\n",
 				int(remain/pe.Cost))
@@ -299,6 +306,14 @@ func peakLabel(peak bool) string {
 		return "高峰"
 	}
 	return "空闲"
+}
+
+// tierLabel 给"平价"表一个自己的名字，别把峰谷档位硬套上去。
+func tierLabel(flat, peak bool) string {
+	if flat {
+		return "平价"
+	}
+	return peakLabel(peak)
 }
 
 func humanDur(d time.Duration) string {
@@ -416,3 +431,4 @@ func readKeyInput() (string, error) {
 	}
 	return string(b), nil
 }
+

@@ -328,3 +328,38 @@ func TestCommitFillsDefaults(t *testing.T) {
 		t.Fatalf("Commit 该落一条 CNY 记录: %+v", agg)
 	}
 }
+
+// TestFlatProviderSkipsPeakLock 平价 provider 在高峰时段不该被锁：
+// 锁它省不到钱，只会把人挡在外面。
+func TestFlatProviderSkipsPeakLock(t *testing.T) {
+	e := newEnv(t, "2026-12-02 10:00", true, func(c *config.Config) {
+		c.Active = "google"
+		c.AllowFreeTier = true
+		c.MaxCostPerDay = 1.00 // 美元
+	})
+	d, err := e.g.Preflight(Estimate{Model: "deepseek-flash", Prompt: 14000, Output: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Locked {
+		t.Fatalf("平价 provider 不该被高峰锁: %+v", d)
+	}
+	if !d.Allow {
+		t.Fatalf("应放行: %+v", d)
+	}
+	if d.Currency != "USD" {
+		t.Fatalf("Google 必须记美元，当前 %q", d.Currency)
+	}
+}
+
+// TestDeepSeekStillLocksAtPeak 确认换 provider 后 DeepSeek 的锁没被一起豁免。
+func TestDeepSeekStillLocksAtPeak(t *testing.T) {
+	e := newEnv(t, "2026-12-02 10:00", true, nil)
+	d, err := e.g.Preflight(Estimate{Model: "deepseek-flash", Prompt: 14000, Output: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.Locked {
+		t.Fatalf("DeepSeek 高峰必须仍然锁: %+v", d)
+	}
+}
