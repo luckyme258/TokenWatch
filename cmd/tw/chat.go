@@ -158,6 +158,15 @@ func (a alias) Stream(ctx context.Context, req llm.Request, onDelta func(llm.Del
 	return a.c.Stream(ctx, req, onDelta)
 }
 
+// Balance 透传可选能力。包装层不能把能力吞掉：吞掉了，tw balance 在 DeepSeek 上会
+// 明明支持却被判成"没有接口"。
+func (a alias) Balance(ctx context.Context, currency string) (provider.Balance, error) {
+	if b, ok := a.c.(provider.Balancer); ok {
+		return b.Balance(ctx, currency)
+	}
+	return provider.Balance{}, fmt.Errorf("%w（%s）", provider.ErrNoBalance, a.c.Name())
+}
+
 // shortSessionID 给这次进程一个短标识，把同一会话的账本行串起来。
 // 不追求全局唯一：同一天内不撞就够，账本里还有 TS 可以精确到纳秒。
 func shortSessionID() string {

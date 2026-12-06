@@ -32,6 +32,7 @@ const helpText = `tw - 以 API 账单控制为核心的 AI 编码助手
   tw --help              打印本帮助
   tw price               打印当前计费时段、锁定状态与牌价
   tw cost                打印今日账单（--all 看全部历史）
+  tw balance             查服务端余额，并与本地账本对账（--rebase 重设基线）
   tw key                 查看 API Key 状态（掩码 + 来源）
   tw key set             录入 API Key（从标准输入读，或跟在命令后）
   tw key import          把环境变量里的 Key 转存进文件
@@ -74,6 +75,8 @@ func main() {
 		err = cmdPrice()
 	case "cost":
 		err = cmdCost(args[1:])
+	case "balance":
+		err = cmdBalance(args[1:])
 	case "key":
 		err = cmdKey(args[1:])
 	default:
