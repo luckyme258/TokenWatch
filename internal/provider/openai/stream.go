@@ -28,7 +28,7 @@ type wireChunk struct {
 // usage 只在最后一个分片出现（部分服务端放在 choices 为空的那个分片里），
 // 拿不到就标 estimated——绝不让估算冒充实报。
 func (c *Client) Stream(ctx context.Context, req llm.Request, onDelta func(llm.Delta)) (llm.Response, error) {
-	resp, err := c.do(ctx, buildBody(req, true), "text/event-stream")
+	resp, err := c.do(ctx, buildBodyDialect(req, true, c.dialect), "text/event-stream")
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -93,7 +93,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request, onDelta func(llm.D
 		RawModel:     model,
 		UsageSource:  llm.UsageEstimated,
 	}
-	if u, ok := parseUsage(usageRaw); ok {
+	if u, ok := parseUsageDialect(usageRaw, c.dialect); ok {
 		out.Usage = u
 		out.UsageSource = llm.UsageReported
 	}

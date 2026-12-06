@@ -33,6 +33,15 @@ type wireUsage struct {
 //   - 只有 cached_tokens → hit = cached，miss = prompt - cached；
 //   - 都没有 → hit = 0，miss = prompt（整段按未命中的贵价算）。
 func parseUsage(raw json.RawMessage) (llm.Usage, bool) {
+	return parseUsageDialect(raw, DialectDeepSeek)
+}
+
+// parseUsageDialect 按方言修正在途口径差异。
+//
+// Gemini 的兼容层是个已知坑：思考 token 按输出价计费，但 completion_tokens
+// 不含它，被算进 total_tokens。所以 total - prompt 才是真实输出量，差额全部
+// 记成 Reasoning。DeepSeek 没这个问题（它的 usage 自洽），走原口径。
+func parseUsageDialect(raw json.RawMessage, dialect string) (llm.Usage, bool) {
 	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
 		return llm.Usage{}, false
 	}
@@ -48,6 +57,13 @@ func parseUsage(raw json.RawMessage) (llm.Usage, bool) {
 	u := llm.Usage{
 		Completion: w.CompletionTokens,
 		Reported:   true,
+	}
+
+	if dialect == DialectGoogle {
+		if gap := w.TotalTokens - w.PromptTokens - w.CompletionTokens; gap > 0 {
+			u.Completion += gap
+			u.Reasoning += gap
+		}
 	}
 
 	switch {

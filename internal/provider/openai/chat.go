@@ -23,7 +23,7 @@ type wireResponse struct {
 
 // Chat 发一次非流式请求。
 func (c *Client) Chat(ctx context.Context, req llm.Request) (llm.Response, error) {
-	resp, err := c.do(ctx, buildBody(req, false), "application/json")
+	resp, err := c.do(ctx, buildBodyDialect(req, false, c.dialect), "application/json")
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -43,7 +43,7 @@ func (c *Client) Chat(ctx context.Context, req llm.Request) (llm.Response, error
 		RawModel:     wr.Model,
 		UsageSource:  llm.UsageEstimated,
 	}
-	if u, ok := parseUsage(wr.Usage); ok {
+	if u, ok := parseUsageDialect(wr.Usage, c.dialect); ok {
 		out.Usage = u
 		out.UsageSource = llm.UsageReported
 	}

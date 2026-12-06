@@ -33,6 +33,9 @@ type Config struct {
 	HTTPClient *http.Client
 	// Name 覆盖 provider 名，默认 "deepseek"。
 	ProviderName string
+	// Dialect 决定"多出来的字段发不发"。空格与 "deepseek" 走 DeepSeek 口径
+	// （显式 thinking）；"google" 不发 thinking——Gemini 的兼容层遇到未知字段直接 400。
+	Dialect string
 }
 
 // Client 实现 provider.Provider。
@@ -41,6 +44,7 @@ type Client struct {
 	apiKey  string
 	http    *http.Client
 	name    string
+	dialect string
 }
 
 // New 构造客户端；缺 base_url 或 key 直接报错，不让它带着空凭据发请求。
@@ -60,8 +64,18 @@ func New(cfg Config) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: defaultTimeout}
 	}
-	return &Client{baseURL: base, apiKey: cfg.APIKey, http: hc, name: name}, nil
+	dialect := strings.ToLower(strings.TrimSpace(cfg.Dialect))
+	if dialect == "" {
+		dialect = DialectDeepSeek
+	}
+	return &Client{baseURL: base, apiKey: cfg.APIKey, http: hc, name: name, dialect: dialect}, nil
 }
+
+// 方言常量。只影响"要不要发厂商私有字段"，不影响协议主体。
+const (
+	DialectDeepSeek = "deepseek"
+	DialectGoogle   = "google"
+)
 
 // Name 实现 provider.Provider。
 func (c *Client) Name() string { return c.name }
@@ -97,6 +111,13 @@ type chatBody struct {
 
 // buildBody 把 llm.Request 转成线上格式。
 func buildBody(req llm.Request, stream bool) chatBody {
+	return buildBodyDialect(req, stream, DialectDeepSeek)
+}
+
+// buildBodyDialect 与 buildBody 相同，但按方言决定是否发厂商私有字段。
+// Gemini 的兼容层对未知字段是"硬拒"（400 INVALID_ARGUMENT），不是忽略，
+// 所以 thinking 这一项必须按方言开关，不能指望服务端宽容。
+func buildBodyDialect(req llm.Request, stream bool, dialect string) chatBody {
 	body := chatBody{
 		Model:       req.Model,
 		MaxTokens:   req.MaxTokens,
@@ -108,6 +129,15 @@ func buildBody(req llm.Request, stream bool) chatBody {
 	body.Messages = make([]wireMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		body.Messages = append(body.Messages, wireMessage{Role: string(m.Role), Content: m.Content})
+	}
+
+	if dialect == DialectGoogle {
+		// Gemini 默认就思考，且没有 thinking 开关可发；要关只能发 reasoning_effort 之类的
+		// 私有字段，先不发，交给上层用 max_tokens 限制总输出。
+		if stream {
+			body.StreamOptions = &wireStreamOptions{IncludeUsage: true}
+		}
+		return body
 	}
 
 	// thinking：未指定就显式 disabled，别让服务端默认值替你花钱。
